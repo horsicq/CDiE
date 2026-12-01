@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <string.h>
 
+static const char zip_layout_warning[] = " [ZIP not aligned (overlapping member data)]";
+
 typedef struct result_group {
     const xx_scan_record *record;
     size_t node;
@@ -55,10 +57,17 @@ int gui_result_tree_emit(const xx_scan_result *result, int hide_unknown, gui_bac
     size_t group_count = 0, emitted = 0, next_node = 1, i, j;
     int has_overlay = 0, multiple_formats = 0, ok = 0;
     const xx_scan_record *first_input = NULL;
+    const char *root_label;
+    char flagged_root[128];
     if (!result || result->nCount < 0 || (!result->pRecords && result->nCount) || !callback) return 0;
     groups = xx_rt_calloc((size_t)result->nCount + 1, sizeof(*groups));
     if (!groups) return 0;
-    if (!callback(SIZE_MAX, xx_scan_file_type_name(result->file_type), "", NULL, user)) goto done;
+    root_label = xx_scan_file_type_name(result->file_type);
+    if (result->zip_not_aligned) {
+        xx_rt_snprintf(flagged_root, sizeof(flagged_root), "%s%s", root_label, zip_layout_warning);
+        root_label = flagged_root;
+    }
+    if (!callback(SIZE_MAX, root_label, "", NULL, user)) goto done;
     for (i = 0; i < (size_t)result->nCount; ++i) {
         const xx_scan_record *record = &result->pRecords[i];
         if (!record->parent_id && record->scan_part == XX_SCAN_PART_INPUT) {
@@ -110,6 +119,7 @@ int gui_result_tree_emit(const xx_scan_result *result, int hide_unknown, gui_bac
                     xx_buf_appendf(&text, "%s: %s [Offset = 0x%08llx,Size = 0x%llx]", record->scan_part == XX_SCAN_PART_RESOURCE ? "Resource" : "Overlay", format,
                                    (unsigned long long)record->offset, (unsigned long long)record->size);
                 }
+                if (record->zip_not_aligned && record->parent_id) xx_buf_append_str(&text, zip_layout_warning);
                 label = xx_buf_detach(&text, NULL);
                 if (!label) {
                     ok = 0;
