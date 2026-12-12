@@ -10,6 +10,12 @@ if(POLICY CMP0184)
     # targets clear this property instead of inheriting Debug's /RTC flags.
     cmake_policy(SET CMP0184 NEW)
 endif()
+if(POLICY CMP0177)
+    # The database install() rules below are built from CDIE_BINARY_DESTINATION,
+    # which is "." in the portable layout. Normalizing them keeps "./db" and
+    # "db" the same path and silences the CMake 3.31+ dev warning.
+    cmake_policy(SET CMP0177 NEW)
+endif()
 file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/release_version.txt CDIE_VERSION)
 
 # macOS: the binaries and Info.plist's LSMinimumSystemVersion (src/gui) must
