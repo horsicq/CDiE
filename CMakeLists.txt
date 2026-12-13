@@ -109,6 +109,16 @@ if(CDIE_BUILD_PRIVATE_ASM_TESTS OR CDIE_BUILD_PRIVATE_RADARE2_TESTS)
     set(XXFC_CDISASM_ENABLE_EXTRA ON)
 endif()
 
+# cdie decodes only x86 and ARM. Leave cdisasm's other decoders out of the
+# normal build; the private Radare2/asm corpora exercise every architecture,
+# so they keep cdisasm's defaults.
+if(NOT CDIE_BUILD_PRIVATE_ASM_TESTS AND NOT CDIE_BUILD_PRIVATE_RADARE2_TESTS)
+    foreach(_cdie_arch IN ITEMS M68K PPC SPU MOS65XX Z80 M680X IA64)
+        set(USE_ARCH_${_cdie_arch} OFF)
+    endforeach()
+    unset(_cdie_arch)
+endif()
+
 if(CDIE_BUILD_PRIVATE_RADARE2_TESTS)
     if(NOT DEFINED XXFC_RADARE2_TESTBINS OR
        NOT IS_DIRECTORY "${XXFC_RADARE2_TESTBINS}")
