@@ -57,7 +57,7 @@ set(X_MAINTAINER  "horsicq@gmail.com")
 set(XXFC_DIE_ENGINE_TAR_ONLY_WRITING ON)
 
 # Omit large East Asian double-byte codepage tables (~490 KiB) not needed by cdie.
-set(XXFC_CODEPAGE_JAPANESE OFF CACHE BOOL "Include Japanese CP932" FORCE)
+option(XXFC_CODEPAGE_JAPANESE "Include Japanese CP932" ON)
 set(XXFC_CODEPAGE_CHINESE OFF CACHE BOOL "Include Chinese CP936 and CP950" FORCE)
 set(XXFC_CODEPAGE_KOREAN OFF CACHE BOOL "Include Korean CP949" FORCE)
 
