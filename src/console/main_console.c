@@ -219,6 +219,7 @@ static void print_help(void)
     cdie_printf("  -U, --hideunknown         Hide unknown results.\n");
     cdie_printf("  -M, --messages            Show engine messages.\n");
     cdie_printf("  -l, --profiling           Show profiling information.\n");
+    cdie_printf("      --file-timing         Add per-file scan_ms to JSON output (requires --json).\n");
     cdie_printf("  -j, --json                Result as JSON.\n");
     cdie_printf("  -x, --xml                 Result as XML.\n");
     cdie_printf("  -c, --csv                 Result as CSV.\n");
@@ -563,6 +564,7 @@ int x_main(int argc, char *argv[])
     int nResult = CR_SUCCESS;
     int i = 0;
     int bShowDatabase = 0;
+    int bFileTiming = 0;
     int bShowHelp = 0;
     int bShowVersion = 0;
     int bShowInfo = 0, bShowStructs = 0, bEntropy = 0, bHash = 0, bStrings = 0, bStringsConfig = 0;
@@ -653,6 +655,8 @@ int x_main(int argc, char *argv[])
                 options.hide_unknown = 1;
             } else if (xx_rt_strcmp(pArg, "--messages") == 0) {
                 options.show_messages = 1;
+            } else if (xx_rt_strcmp(pArg, "--file-timing") == 0) {
+                bFileTiming = 1;
             } else if (xx_rt_strcmp(pArg, "--profiling") == 0) {
                 options.profiling = 1;
             } else if (xx_rt_strcmp(pArg, "--json") == 0) {
@@ -1045,6 +1049,14 @@ int x_main(int argc, char *argv[])
         return cdie_finish_result(nResult);
     }
 
+    if (bFileTiming && outputFormat != CDIE_OUTPUT_JSON) {
+        xx_rt_fprintf(xx_rt_stderr(), "--file-timing requires --json\n");
+        xx_scan_options_free(&options);
+        free_string_vector(&vecTargets);
+        free_string_vector(&vecFiles);
+        return cdie_finish_result(CR_INVALIDPARAMETER);
+    }
+
     bDatabaseLoaded = db_load(&db, options.main_database_path, DB_MAIN);
 
     if (options.use_custom_database) {
@@ -1073,7 +1085,7 @@ int x_main(int argc, char *argv[])
         }
     }
 
-    bStructuredWrapper = ((outputFormat == CDIE_OUTPUT_JSON) || (outputFormat == CDIE_OUTPUT_XML)) && (bShowDatabase || (xx_list_count(&vecFiles) != 1));
+    bStructuredWrapper = ((outputFormat == CDIE_OUTPUT_JSON) || (outputFormat == CDIE_OUTPUT_XML)) && (bShowDatabase || bFileTiming || (xx_list_count(&vecFiles) != 1));
     if (bStructuredWrapper) {
         if (outputFormat == CDIE_OUTPUT_JSON) {
             cdie_printf("{\n");
@@ -1095,6 +1107,8 @@ int x_main(int argc, char *argv[])
         const char *pFileName = string_at(&vecFiles, (size_t)i);
         xx_scan_result result;
         char *pOutput = NULL;
+        long long nStart = 0, nElapsed = 0;
+        int bScanOk;
 
         if ((xx_list_count(&vecFiles) > 1) && !bStructuredWrapper) {
             char *pNative = cdie_path_native(pFileName);
@@ -1103,7 +1117,13 @@ int x_main(int argc, char *argv[])
             xx_rt_free(pNative);
         }
 
-        if (!die_engine_scan_file(pFileName, &db, &options, &result)) {
+        if (bFileTiming) nStart = xx_rt_clock_ms();
+        bScanOk = die_engine_scan_file(pFileName, &db, &options, &result);
+        if (bFileTiming) {
+            nElapsed = xx_rt_clock_ms() - nStart;
+            if (nElapsed < 0) nElapsed = 0;
+        }
+        if (!bScanOk) {
             if ((outputFormat == CDIE_OUTPUT_JSON) || (outputFormat == CDIE_OUTPUT_XML)) {
                 xx_rt_fprintf(xx_rt_stderr(), "Cannot open: %s\n", pFileName);
             } else {
@@ -1136,6 +1156,7 @@ int x_main(int argc, char *argv[])
             if (nStructuredFiles++) cdie_printf(",");
             cdie_printf("\n    {\"path\":");
             print_json_string(pFileName);
+            if (bFileTiming) cdie_printf(",\"scan_ms\":%lld", nElapsed);
             cdie_printf(",\"result\":");
         } else if (bStructuredWrapper && (outputFormat == CDIE_OUTPUT_XML)) {
             cdie_printf("    <file path=\"");
@@ -1165,6 +1186,7 @@ int x_main(int argc, char *argv[])
 
         if (bStructuredWrapper && (outputFormat == CDIE_OUTPUT_JSON)) {
             cdie_printf("}");
+            if (bFileTiming && xx_rt_fflush(xx_rt_stdout()) != 0) g_bStdoutFailed = 1;
         } else if (bStructuredWrapper && (outputFormat == CDIE_OUTPUT_XML)) {
             cdie_printf("    </file>\n");
         }
