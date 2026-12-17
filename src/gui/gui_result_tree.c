@@ -12,6 +12,17 @@
 
 static const char zip_layout_warning[] = " [ZIP not aligned (overlapping member data)]";
 
+/* XBinary::valueToHexEx: the digits follow the value's width (2, 4, 8 or 16),
+ * so the GUI labels read exactly like DIE's and the console's. */
+static void value_to_hex_ex(uint64_t value, char *buffer, size_t size)
+{
+    int width = 2;
+    if (value >= 0xFFFFFFFFull) width = 16;
+    else if (value >= 0xFFFFull) width = 8;
+    else if (value >= 0xFFull) width = 4;
+    xx_rt_snprintf(buffer, size, "%0*llx", width, (unsigned long long)value);
+}
+
 typedef struct result_group {
     const xx_scan_record *record;
     size_t node;
@@ -116,8 +127,11 @@ int gui_result_tree_emit(const xx_scan_result *result, int hide_unknown, gui_bac
                 } else if (!record->parent_id && record->scan_part == XX_SCAN_PART_INPUT) {
                     xx_buf_appendf(&text, "Format: %s", format);
                 } else {
-                    xx_buf_appendf(&text, "%s: %s [Offset = 0x%08llx,Size = 0x%llx]", record->scan_part == XX_SCAN_PART_RESOURCE ? "Resource" : "Overlay", format,
-                                   (unsigned long long)record->offset, (unsigned long long)record->size);
+                    char offset[32], size[32];
+                    value_to_hex_ex((uint64_t)record->offset, offset, sizeof(offset));
+                    value_to_hex_ex((uint64_t)record->size, size, sizeof(size));
+                    xx_buf_appendf(&text, "%s: %s [Offset = 0x%s, Size = 0x%s]", record->scan_part == XX_SCAN_PART_RESOURCE ? "Resource" : "Overlay", format, offset,
+                                   size);
                 }
                 if (record->zip_not_aligned && record->parent_id) xx_buf_append_str(&text, zip_layout_warning);
                 label = xx_buf_detach(&text, NULL);

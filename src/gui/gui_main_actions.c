@@ -22,39 +22,52 @@
 
 typedef struct file_types_collect {
     gui_main_file_types *types;
-    int preferred_id; /* the first concrete type the backend emits */
     int overflow;
 } file_types_collect;
 
-/* XBinary::FT order in Qt DIE. xxfclib's compact scan IDs put ZIP before
- * Archive, while the Qt combo puts Archive before ZIP. */
+/* Position in XBinary::_getFileTypeListFromSet (Formats/xbinary.cpp), the
+ * order of Qt DIE's File type combo: Binary, executables, archives,
+ * documents, images, audio, video, text. Types it does not name follow. */
 static int qt_file_type_order(int type_id)
 {
     switch (type_id) {
-        case XFT_BINARY: return 4;
-        case XFT_COM: return 8;
-        case XFT_MSDOS: return 9;
-        case XFT_NE: return 12;
-        case XFT_LE: return 13;
-        case XFT_LX: return 14;
-        case XFT_PE32: return 16;
-        case XFT_PE64: return 17;
-        case XFT_ELF32: return 19;
-        case XFT_ELF64: return 20;
-        case XFT_MACHO32: return 22;
-        case XFT_MACHO64: return 23;
-        case GUI_FILE_TYPE_7ZIP: return 27;
-        case XFT_APK: return 30;
-        case XFT_ARCHIVE: return 42;
-        case XFT_DEX: return 44;
-        case XFT_IPA: return 51;
-        case XFT_JAR: return 52;
-        case XFT_MACHOFAT: return 54;
-        case XFT_PDF: return 55;
-        case XFT_RAR: return 59;
-        case GUI_FILE_TYPE_TEXT: return 60;
-        case GUI_FILE_TYPE_UNICODE: return 62;
-        case XFT_ZIP: return 68;
+        case XFT_BINARY: return 7;
+        case XFT_COM: return 21;
+        case XFT_MSDOS: return 22;
+        case XFT_NE: return 23;
+        case XFT_LE: return 24;
+        case XFT_LX: return 25;
+        case XFT_PE32: return 26;
+        case XFT_PE64: return 27;
+        case XFT_ELF32: return 28;
+        case XFT_ELF64: return 29;
+        case XFT_MACHO32: return 30;
+        case XFT_MACHO64: return 31;
+        case XFT_MACHOFAT: return 32;
+        case XFT_AMIGAHUNK: return 34;
+        case XFT_ATARIST: return 35;
+        case XFT_DOS16M: return 36;
+        case XFT_DOS4G: return 37;
+        case XFT_DEX: return 41;
+        case XFT_JAVACLASS: return 42;
+        case XFT_PYC: return 43;
+        case XFT_ARCHIVE: return 50;
+        case XFT_ZIP: return 51;
+        case XFT_RAR: return 63;
+        case XFT_JAR: return 65;
+        case XFT_APK: return 66;
+        case XFT_IPA: return 67;
+        case GUI_FILE_TYPE_7ZIP: return 68;
+        case XFT_NPM: return 79;
+        case XFT_CFBF: return 82;
+        case XFT_ISO9660: return 96;
+        case XFT_FAT: return 440;
+        case XFT_MSA: return 441;
+        case XFT_PDF: return 486;
+        case XFT_PNG: return 493;
+        case XFT_JPEG: return 496;
+        case GUI_FILE_TYPE_TEXT: return 514;
+        case GUI_FILE_TYPE_UNICODE: return 516;
         default: return 1000 + type_id;
     }
 }
@@ -71,8 +84,6 @@ static void collect_type(int type_id, const char *name, void *user)
         collect->overflow = 1;
         return;
     }
-    if (!collect->preferred_id || ((collect->preferred_id == XFT_BINARY || collect->preferred_id == XFT_ARCHIVE) && type_id != XFT_BINARY && type_id != XFT_ARCHIVE))
-        collect->preferred_id = type_id;
     types->ids[types->count] = type_id;
     types->names[types->count] = name;
     ++types->count;
@@ -98,7 +109,7 @@ int gui_main_file_types_load(gui_main_file_types *types, const char *path, int k
         gui_main_file_types_clear(types);
         return 0;
     }
-    /* Sorted by the Qt FT order (Binary, Archive, ZIP, JAR). */
+    /* Sorted in Qt DIE's combo order. */
     for (i = 1; i < types->count; ++i)
         for (j = i; j > 0 && qt_file_type_order(types->ids[j - 1]) > qt_file_type_order(types->ids[j]); --j) {
             int id = types->ids[j];
@@ -108,9 +119,8 @@ int gui_main_file_types_load(gui_main_file_types *types, const char *path, int k
             types->ids[j - 1] = id;
             types->names[j - 1] = name;
         }
-    for (i = 0; i < types->count; ++i) {
-        if (types->ids[i] == collect.preferred_id) types->preferred = i;
-    }
+    /* XFormats::setFileTypeComboBox(FT_UNKNOWN, ...) selects the last type. */
+    types->preferred = types->count - 1;
     types->selected = types->preferred;
     for (i = 0; chosen_id && i < types->count; ++i)
         if (types->ids[i] == chosen_id) types->selected = i;
@@ -126,7 +136,9 @@ int gui_main_file_types_choose(gui_main_file_types *types, size_t index)
 
 int gui_main_file_types_scan_id(const gui_main_file_types *types)
 {
-    if (!types || !types->count || types->selected >= types->count || types->selected == types->preferred) return 0;
+    /* Qt DIE scans the type its File type combo shows, the default included
+     * (for a Mach-O FAT that is Archive, not the engine's own pick). */
+    if (!types || !types->count || types->selected >= types->count) return 0;
     return types->ids[types->selected];
 }
 
