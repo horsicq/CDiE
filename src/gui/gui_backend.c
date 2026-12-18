@@ -1569,6 +1569,10 @@ static int facts_macho(gui_backend_facts *facts, xx_io_device *device)
         const xx_memory_map *map = xx_format_get_memory_map(&macho.format, XX_MEMORY_MAP_MODE_UNKNOWN, NULL);
         int is_64 = xx_macho_is_64(&macho);
         facts_format_row(facts, &macho.format);
+        /* XMACH::getMemoryMap: sArch = getArch() (the sub-type refines ARM and
+         * ARM64, "ARM64E") and sType = typeIdToString(getType()) ("EXECUTE"). */
+        copy_field(facts->architecture, sizeof(facts->architecture), xx_macho_arch_name(macho.cpu_type, macho.cpu_subtype));
+        copy_field(facts->type, sizeof(facts->type), xx_macho_type_name(macho.macho_file_type));
         facts->base_bits = facts->entry_bits = is_64 ? 64 : 32;
         /* XMACH::getBaseAddress: the size of a leading segment without flags
          * (__PAGEZERO), which is where __TEXT starts in an executable. */
@@ -1635,7 +1639,7 @@ static int facts_msdos(gui_backend_facts *facts, xx_io_device *device)
 
 /* NE, LE/LX, DEX, archives and Amiga hunks: the reader's memory map; COM as
  * XCOM has it. A file the reader rejects keeps the defaults, not a failure. */
-static void facts_other(gui_backend_facts *facts, xx_io_device *device)
+static void facts_other(gui_backend_facts *facts, xx_io_device *device, int generic_archive)
 {
     void (*release)(void *) = NULL;
     Abstractformat *format = facts_reader(facts->type_id, device, &release);
@@ -1674,12 +1678,22 @@ static void facts_other(gui_backend_facts *facts, xx_io_device *device)
         case GUI_FILE_TYPE_TEXT:
         case GUI_FILE_TYPE_UNICODE: facts_qt_row(facts, "Unknown", "Unknown", "", ""); break;
         case GUI_FILE_TYPE_7ZIP: facts_qt_row(facts, "LE", "Data", "", "Archive"); break;
-        case XFT_ARCHIVE:
+        case XFT_ARCHIVE: {
+            /* Qt's Archive entry is XFormats::createClass(FT_ARCHIVE), a plain
+             * XBinary: the Binary row. cdie's Archive entry also stands in for
+             * the archives it does not list by name (gzip, tar...), whose Qt
+             * readers give the archive row; with a named archive type in the
+             * list, Archive is only the generic entry. */
+            if (generic_archive) facts_qt_row(facts, "Unknown", "Unknown", "NOEXEC", "Unknown");
+            else facts_qt_row(facts, "Unknown", "Data", "NOEXEC", "Archive");
+        } break;
         case XFT_ZIP:
         case XFT_RAR: facts_qt_row(facts, "Unknown", "Data", "NOEXEC", "Archive"); break;
         case XFT_JAR:
         case XFT_APK: facts_qt_row(facts, "Unknown", "Data", "Universal", "Package"); break;
         case XFT_PDF: facts_qt_row(facts, "Unknown", "Unknown", "NOEXEC", "Document"); break;
+        case XFT_PNG: facts_qt_row(facts, "BE", "Unknown", "NOEXEC", "Unknown"); break;
+        case XFT_JPEG: facts_qt_row(facts, "Unknown", "Unknown", "NOEXEC", "Unknown"); break;
         case XFT_MACHOFAT: {
             unsigned char magic[4];
             const char *endian = "Unknown";
@@ -1828,7 +1842,10 @@ int gui_backend_file_facts(const char *path, int type_id, gui_backend_facts *fac
                        : facts->page == GUI_FACTS_PAGE_ARCHIVE ? facts->type_name
                        : facts->page == GUI_FACTS_PAGE_COM     ? ""
                                                                : "Binary");
-            facts_other(facts, device);
+            int generic_archive = 0, k;
+            for (k = 0; k < types.count; ++k)
+                if (gui_archive_file_type(types.list[k])) generic_archive = 1;
+            facts_other(facts, device, generic_archive);
             break;
     }
     xx_io_close(device);

@@ -722,7 +722,7 @@ static void hook_settings_changed(void *user) { (void)user; save_settings(); }
 
 /* The Simple and Advanced views (DIE_LOOK.md): the file name bar, the file
  * header, the engine row, results and scan bar, and the right column with
- * Update database above Shortcuts (Q2; disabled without an updater). The
+ * Update database under Advanced, as in DIE (disabled without an updater). The
  * include and exclude tag filters stay in the scan bar (Q3). */
 static int create_controls(void)
 {
@@ -1558,8 +1558,8 @@ static int smoke_test(NSString *path)
             !smoke_begin("Scan report", SMOKE_ABSENT, SMOKE_CHECK_NONE, NULL, nil)) return 27;
         run_action(ACTION_REPORT);
         if (!smoke_finish()) return 27;
-        /* The preferred File type scans with type 0 (Automatic). */
-        if (!gui_main_file_types_choose(&g_types, g_types.preferred) || gui_main_file_types_scan_id(&g_types) || !do_scan() || !xxwidgets_scan_panel_count(g_panel) || !report_available() || ![delegate validateMenuItem:item]) return 28;
+        /* The preferred File type scans as that type, as Qt DIE does. */
+        if (!gui_main_file_types_choose(&g_types, g_types.preferred) || gui_main_file_types_scan_id(&g_types) != g_types.ids[g_types.preferred] || !do_scan() || !xxwidgets_scan_panel_count(g_panel) || !report_available() || ![delegate validateMenuItem:item]) return 28;
         /* 29: File > Report. */
         if (xxwidgets_scan_panel_get_report(g_panel, NULL, 0, &report_size) != XXWIDGETS_OK || !(text = malloc(report_size))) return 29;
         if (xxwidgets_scan_panel_get_report(g_panel, text, report_size, NULL) == XXWIDGETS_OK) expected = string(text);

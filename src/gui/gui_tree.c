@@ -185,7 +185,7 @@ static int collect_node(size_t parent, const char *text, const char *category, c
     buffer->colors[buffer->count] = category_color(buffer->categories[buffer->count], &g_tree_preferences);
     buffer->names[buffer->count] = name;
     buffer->signatures[buffer->count] = signature;
-    buffer->marks[buffer->count++] = (signature ? 1u << MARK_SIGNATURE : 0) | (name ? 1u << MARK_INFO : 0);
+    buffer->marks[buffer->count++] = detection ? (1u << MARK_SIGNATURE | 1u << MARK_INFO) : 0; /* DIE ScanItem: S and ? on every record row */
     if (category[0]) ++buffer->detections;
     return 1;
 }
