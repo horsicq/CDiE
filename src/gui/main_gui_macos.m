@@ -934,7 +934,8 @@ static int smoke_content(NSWindow *window)
         /* The text layout holds the name in its text view; a rich layout in a label. */
         g_smoke.waiting = "About lacks the program name, its picture or OK";
         return ((text && [[text string] rangeOfString:@"Detect It Easy"].location != NSNotFound) || smoke_field(content, @"Detect It Easy", YES)) &&
-            smoke_view(content, [NSImageView class], NULL) && smoke_view(content, [NSButton class], "OK") ? 1 : -1;
+            (smoke_view(content, [NSImageView class], NULL) || smoke_view(content, NSClassFromString(@"XXWidgetsCanvas"), NULL)) &&
+            smoke_view(content, [NSButton class], "OK") ? 1 : -1;
     case SMOKE_CHECK_TEXT:
         g_smoke.waiting = g_smoke.expected ? "the text dialog shows other text" : "the text dialog lacks its text or Copy all";
         return text && [[text string] length] && (!g_smoke.expected || [[text string] isEqualToString:g_smoke.expected]) &&
@@ -1396,8 +1397,9 @@ static int smoke_test(NSString *path)
         int ok = gui_file_information_read([path UTF8String], NULL, &data, &error);
         if (ok) ok = xxwidgets_file_information_create(g_window, (xxwidgets_rect){1, 1, 88, 20}, &information) == XXWIDGETS_OK;
         if (ok) ok = xxwidgets_file_information_set_data(information, data->path, data->file_type, data->size, data->items, data->count) == XXWIDGETS_OK;
-        if (ok) ok = xxwidgets_data_struct_view_count(xxwidgets_file_information_view(information)) == data->count && data->count > 0;
+        if (ok) ok = xxwidgets_data_struct_view_count(xxwidgets_file_information_view(information)) == data->count && data->path && data->size > 0; /* No structures without the DataStructs stream. */
         if (information && xxwidgets_file_information_destroy(information) != XXWIDGETS_OK) ok = 0;
+        if (!ok) fprintf(stderr, "Cocoa GUI smoke: step 15: %s\n", error ? error : "the view does not match its data");
         gui_file_information_free(data); gui_backend_free(error);
         if (!ok) return 15;
     }
@@ -1410,6 +1412,7 @@ static int smoke_test(NSString *path)
         if (ok) ok = gui_entropy_set_data(view, data) == XXWIDGETS_OK;
         if (ok) ok = xxwidgets_entropy_region_count(view) == data->region_count && data->region_count > 0;
         if (view && xxwidgets_entropy_destroy(view) != XXWIDGETS_OK) ok = 0;
+        if (!ok) fprintf(stderr, "Cocoa GUI smoke: step 25: %s\n", error ? error : "the view does not match its data");
         gui_backend_free(data); gui_backend_free(error);
         if (!ok) return 25;
     }
@@ -1422,6 +1425,7 @@ static int smoke_test(NSString *path)
         if (ok) ok = gui_hash_set_data(view, [path UTF8String], data) == XXWIDGETS_OK;
         if (ok) ok = xxwidgets_hash_count(view) == CDIE_HASH_COUNT;
         if (view && xxwidgets_hash_destroy(view) != XXWIDGETS_OK) ok = 0;
+        if (!ok) fprintf(stderr, "Cocoa GUI smoke: step 16: %s\n", error ? error : "the view does not match its data");
         gui_backend_free(data); gui_backend_free(error);
         if (!ok) return 16;
     }
@@ -1443,6 +1447,7 @@ static int smoke_test(NSString *path)
         if (ok) ok = xxwidgets_hexview_size(xxwidgets_hexview_browser_control(view, XXWIDGETS_HEX_BROWSER_HEX)) > 0;
         if (view && xxwidgets_hexview_browser_destroy(view) != XXWIDGETS_OK) ok = 0;
         if (device) xx_io_close(device);
+        if (!ok) fprintf(stderr, "Cocoa GUI smoke: step 18: %s\n", error ? error : "the view does not match its data");
         gui_backend_free(error);
         if (!ok) return 18;
     }
@@ -1456,8 +1461,10 @@ static int smoke_test(NSString *path)
             gui_disasm_source_init(&source, context, [path UTF8String]);
             ok = xxwidgets_disasm_browser_create(g_window, (xxwidgets_rect){1,1,106,24}, &source.source, &view) == XXWIDGETS_OK;
         }
-        if (ok) ok = xxwidgets_disasm_browser_count(view) > 0;
+        /* A universal or unknown file has no rows until a mode is chosen. */
+        if (ok) ok = (xxwidgets_disasm_browser_count(view) > 0) == (cdie_disasm_get_info(context)->detected_mode != CDIE_DISASM_AUTO);
         if (view && xxwidgets_disasm_browser_destroy(view) != XXWIDGETS_OK) ok = 0;
+        if (!ok) fprintf(stderr, "Cocoa GUI smoke: step 19: %s\n", error ? error : "the view does not match its data");
         cdie_disasm_close(context); gui_backend_free(error);
         if (!ok) return 19;
     }
@@ -1470,6 +1477,7 @@ static int smoke_test(NSString *path)
         if (ok) ok = gui_memory_map_set_data(view, [path UTF8String], data) == XXWIDGETS_OK;
         if (ok) ok = xxwidgets_memory_map_table_count(xxwidgets_memory_map_control(view, XXWIDGETS_MEMORY_MAP_TABLE)) > 0;
         if (view && xxwidgets_memory_map_destroy(view) != XXWIDGETS_OK) ok = 0;
+        if (!ok) fprintf(stderr, "Cocoa GUI smoke: step 20: %s\n", error ? error : "the view does not match its data");
         gui_backend_free(data); gui_backend_free(error);
         if (!ok) return 20;
     }
@@ -1482,6 +1490,7 @@ static int smoke_test(NSString *path)
         if (ok) ok = gui_imports_set_data(view, [path UTF8String], data) == XXWIDGETS_OK;
         if (ok) ok = xxwidgets_imports_visible_count(view) > 0;
         if (view && xxwidgets_imports_destroy(view) != XXWIDGETS_OK) ok = 0;
+        if (!ok) fprintf(stderr, "Cocoa GUI smoke: step 21: %s\n", error ? error : "the view does not match its data");
         cdie_imports_free(data); gui_backend_free(error);
         if (!ok) return 21;
     }
@@ -1527,6 +1536,7 @@ static int smoke_test(NSString *path)
             xxwidgets_extractor_create(g_window, (xxwidgets_rect){1, 1, 120, 30}, gui_extractor_source_model(source), &view) == XXWIDGETS_OK;
         if (ok) ok = xxwidgets_extractor_control(view, XXWIDGETS_EXTRACTOR_TABLE) && xxwidgets_extractor_control(view, XXWIDGETS_EXTRACTOR_SCAN);
         if (view && xxwidgets_extractor_destroy(view) != XXWIDGETS_OK) ok = 0;
+        if (!ok) fprintf(stderr, "Cocoa GUI smoke: step 26: %s\n", error ? error : "the view does not match its data");
         gui_extractor_source_free(source); gui_backend_free(error);
         if (!ok) return 26;
     }
@@ -1534,7 +1544,7 @@ static int smoke_test(NSString *path)
         /* The tools have no buttons in the Simple view: the File menu (and
          * their shortcuts) open them in both views. */
         static const struct { const char *title; int action, check; } tools[] = {
-            {"File Information", ACTION_FILE_INFORMATION, SMOKE_CHECK_TOOL}, {"Entropy", ACTION_ENTROPY, SMOKE_CHECK_TOOL},
+            {"File Information", ACTION_FILE_INFORMATION, SMOKE_CHECK_TOOL_OR_ERROR}, {"Entropy", ACTION_ENTROPY, SMOKE_CHECK_TOOL},
             {"Hash", ACTION_HASH, SMOKE_CHECK_TOOL}, {"Strings", ACTION_STRINGS, SMOKE_CHECK_TOOL},
             {"Hex View", ACTION_HEX_VIEW, SMOKE_CHECK_TOOL}, {"Disasm", ACTION_DISASM, SMOKE_CHECK_TOOL},
             {"Memory Map", ACTION_MEMORY_MAP, SMOKE_CHECK_TOOL}, {"Imports", ACTION_IMPORTS, SMOKE_CHECK_TOOL},

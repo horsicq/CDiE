@@ -2,9 +2,9 @@
 #ifndef CDIE_IMPORTS_H
 #define CDIE_IMPORTS_H
 #include <xxfclib/formats/xx_format_streams.h>
-#define CDIE_IMPORTS_MAX_RECORDS 10000U
+#define CDIE_IMPORTS_MAX_RECORDS 500000U
 #define CDIE_IMPORTS_MAX_NAME 16384U
-#define CDIE_IMPORTS_MAX_TEXT (8U * 1024U * 1024U)
+#define CDIE_IMPORTS_MAX_TEXT (64U * 1024U * 1024U)
 typedef struct cdie_imports_data {
     uint64_t file_size;
     char file_type[32];

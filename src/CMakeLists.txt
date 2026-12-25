@@ -126,6 +126,10 @@ set(_CDIE_RESOURCES_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/gui/bundle_resources.cmake
 set(_CDIE_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/..")
 function(cdie_stage_frontend_resources target)
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${CDIE_TRANSLATION_CATALOGS})
+    if(TARGET cdie_database_stamp)
+        add_dependencies(${target} cdie_database_stamp)
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${CDIE_DATABASE_STAMP}")
+    endif()
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND "${CMAKE_COMMAND}"
             "-DDATABASE_DIR=${CDIE_DATABASE_DIR}"

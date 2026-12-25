@@ -128,8 +128,12 @@ integration is specific to the Windows front end.
 Run the Cocoa smoke test in a logged-in desktop session:
 
 ```bash
-cdie_build/src/gui/die.app/Contents/MacOS/die --smoke-test /usr/bin/file
+cdie_build/src/gui/die.app/Contents/MacOS/die --smoke-test \
+    cdie_build/src/gui/die.app/Contents/MacOS/die
 ```
+
+The file must be built for one architecture: Disasm, Imports and the other
+viewers do not open universal Mach-O files such as `/usr/bin/file`.
 
 It checks bundled database loading, scanning, explicit Binary selection, report
 contents and missing-file recovery. With `CDIE_BUILD_TESTS=ON` it is also

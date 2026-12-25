@@ -425,6 +425,16 @@ else()
 endif()
 
 file(GLOB CDIE_TRANSLATION_CATALOGS CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/translations/*.po")
+# A stamp stands for the thousands of rule files: some have names a makefile
+# cannot hold. The frontends copy the database again when it changes.
+set(CDIE_DATABASE_STAMP "${CMAKE_CURRENT_BINARY_DIR}/database.stamp")
+if(CDIE_DATABASE_DIR AND NOT CDIE_DATABASE_DIR STREQUAL "NONE")
+    add_custom_target(cdie_database_stamp
+        COMMAND "${CMAKE_COMMAND}" "-DDATABASE_DIR=${CDIE_DATABASE_DIR}" "-DSTAMP=${CDIE_DATABASE_STAMP}"
+            -P "${CMAKE_CURRENT_LIST_DIR}/cmake/database_stamp.cmake"
+        BYPRODUCTS "${CDIE_DATABASE_STAMP}"
+        VERBATIM)
+endif()
 add_subdirectory(src)
 
 # --------------------------------------------------------------- library ----

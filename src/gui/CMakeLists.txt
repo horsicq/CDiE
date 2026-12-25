@@ -40,6 +40,10 @@ if(APPLE)
     target_sources(cdie_gui PRIVATE "${_cdie_macos_icon}")
     set_source_files_properties("${_cdie_macos_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_property(TARGET cdie_gui APPEND PROPERTY LINK_DEPENDS ${CDIE_TRANSLATION_CATALOGS})
+    if(TARGET cdie_database_stamp)
+        add_dependencies(cdie_gui cdie_database_stamp)
+        set_property(TARGET cdie_gui APPEND PROPERTY LINK_DEPENDS "${CDIE_DATABASE_STAMP}")
+    endif()
     add_custom_command(TARGET cdie_gui POST_BUILD
         COMMAND "${CMAKE_COMMAND}"
             "-DDATABASE_DIR=${CDIE_DATABASE_DIR}"
