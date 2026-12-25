@@ -105,15 +105,13 @@ if(CDIE_BUILD_GUI OR CDIE_BUILD_UPDATER)
 endif()
 
 if(CDIE_BUILD_GUI)
-    add_library(cdie_ui_translation STATIC app/cdie_translation.c)
-    target_link_libraries(cdie_ui_translation PUBLIC xxwidgets::xxwidgets)
-    target_include_directories(cdie_ui_translation PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
-    if(MSVC)
-        target_compile_options(cdie_ui_translation PRIVATE /utf-8)
-    endif()
+    # app/cdie_translation.h: CDiE's names for the translation layer in xxwidgets.
+    add_library(cdie_ui_translation INTERFACE)
+    target_link_libraries(cdie_ui_translation INTERFACE xxwidgets::xxwidgets)
+    target_include_directories(cdie_ui_translation INTERFACE "${CMAKE_CURRENT_LIST_DIR}")
     if(MSVC AND CDIE_NO_CRT AND NOT BUILD_SHARED_LIBS)
         # Every embedded widget object must match the hosted frontend's CRT.
-        foreach(_widget_target cdie_ui_translation cdie_settings xxwidgets xxwidgets_io xxwidgets_history xxwidgets_translation
+        foreach(_widget_target cdie_settings xxwidgets xxwidgets_io xxwidgets_history xxwidgets_translation
                 xxwidgets_threads xxwidgets_codepages xxwidgets_scan_colors)
             if(TARGET ${_widget_target})
                 set_property(TARGET ${_widget_target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")

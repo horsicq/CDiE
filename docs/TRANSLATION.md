@@ -67,8 +67,10 @@ runtime to use the original English format. UTF-8 truncation removes an
 incomplete final character. This validation also works for Cocoa `%@` messages.
 The template marks formatted messages so `msgfmt --check` can validate them.
 
-The small helper in `src/app/cdie_translation.*` binds the single interactive
-application without owning its catalog. GUI startup calls
+The implementation is shared by every xxwidgets application: `xxwidgets_tr.h`
+(see `docs/TRANSLATION.md` in xxwidgets). `src/app/cdie_translation.h` only
+gives it CDiE's names. It binds the single interactive application without
+owning its catalog. GUI startup calls
 `cdie_translation_open` before creating controls and unbinds before destroying
 the xxwidgets app. Other engine and library entry points do not acquire this
 process-local UI binding.
