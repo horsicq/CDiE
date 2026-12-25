@@ -1,0 +1,18 @@
+# Rewrites STAMP only when a file of DATABASE_DIR's db or db_custom was added,
+# removed or changed (name and modification time).
+set(state "")
+foreach(database db db_custom)
+    file(GLOB_RECURSE rules "${DATABASE_DIR}/${database}/*")
+    foreach(rule IN LISTS rules)
+        file(TIMESTAMP "${rule}" time "%s" UTC)
+        string(APPEND state "${rule} ${time}\n")
+    endforeach()
+endforeach()
+string(SHA256 state "${state}")
+set(previous "")
+if(EXISTS "${STAMP}")
+    file(READ "${STAMP}" previous)
+endif()
+if(NOT previous STREQUAL state)
+    file(WRITE "${STAMP}" "${state}")
+endif()
