@@ -45,7 +45,9 @@
 #include "gui_update.h"
 #include "gui_error.h"
 #include "gui_tools.h"
-#include "gui_shortcuts.h"
+#include "gui_shortcuts_user.h"
+#include "gui_window_size.h"
+#include <xxwidgets/xxwidgets_settings.h>
 #include "gui_main_actions.h"
 
 /* The queued commands of the menu bar and the keyboard: the shared shortcut
@@ -415,15 +417,21 @@ static xxwidgets_status apply_options(const gui_options_values *values)
     return status;
 }
 
-/* The shared Options window; unsupported platform integrations are disabled. */
+static int g_memory_settings; /* smoke runs: the settings stay in memory */
+/* The shared Options window. */
 static void do_options(gui_options_page_id page)
 {
-    gui_options_host host = {(1u << GUI_OPTIONS_PAGE_COUNT) - 1u, NULL, browse_database, NULL};
+    /* The smoke tests leave the user's menus alone. */
+    char *program = g_memory_settings ? NULL : gui_options_context_program();
+    gui_options_host host = {(1u << GUI_OPTIONS_PAGE_COUNT) - 1u, program, browse_database, NULL};
     gui_options_values values;
     int accepted = 0, reloaded = 0;
     xxwidgets_status status = current_options(&values);
     g_options_page = page;
     if (status == XXWIDGETS_OK) status = gui_options_dialog(g_window, &host, &g_options_page, &values, &accepted, &reloaded);
+    if (status == XXWIDGETS_OK && accepted && gui_options_context_apply(program, &values) != XXWIDGETS_OK)
+        queue_error(CDIE_TR("Cannot change the context menu."));
+    free(program);
     if (status != XXWIDGETS_OK) { report_ui_error("Options", status); return; }
     if (reloaded) {
         status = reload_panel_tags();
@@ -539,7 +547,6 @@ static void run_pending(void)
     show_errors();
 }
 
-static int g_memory_settings; /* smoke runs: the settings stay in memory */
 static int g_settings_stored; /* the shared store was read, so a save writes it */
 /* Options are saved on the way out, as on Windows. Once they are in the
  * shared store (not an unreadable one, nor a CDIE_SETTINGS file), so are the
@@ -564,9 +571,10 @@ static void finish_session(void)
     static int finished;
     if (finished) return;
     finished = 1;
+    if (!g_memory_settings) gui_window_size_save(g_settings, g_window);
     save_settings();
     gui_frontend_instance_close();
-    gui_settings_close(g_settings); g_settings = NULL;
+    gui_shortcuts_user_stop(); gui_settings_close(g_settings); g_settings = NULL;
     gui_tree_reset();
     gui_backend_shutdown();
 }
@@ -690,6 +698,46 @@ static void install_menu(CDIEApplication *delegate)
     [help setSubmenu:help_menu]; [menu addItem:help]; [NSApp setHelpMenu:help_menu];
 }
 
+static NSString *menu_key_text(unsigned int key)
+{
+    static const struct { unsigned int key; unichar character; } named[] = {
+        {XXWIDGETS_KEY_ENTER, '\r'}, {XXWIDGETS_KEY_ESCAPE, 27}, {XXWIDGETS_KEY_TAB, '\t'}, {XXWIDGETS_KEY_BACKSPACE, NSBackspaceCharacter},
+        {XXWIDGETS_KEY_DELETE, NSDeleteFunctionKey}, {XXWIDGETS_KEY_HOME, NSHomeFunctionKey}, {XXWIDGETS_KEY_END, NSEndFunctionKey},
+        {XXWIDGETS_KEY_PAGEUP, NSPageUpFunctionKey}, {XXWIDGETS_KEY_PAGEDOWN, NSPageDownFunctionKey}, {XXWIDGETS_KEY_UP, NSUpArrowFunctionKey},
+        {XXWIDGETS_KEY_DOWN, NSDownArrowFunctionKey}, {XXWIDGETS_KEY_LEFT, NSLeftArrowFunctionKey}, {XXWIDGETS_KEY_RIGHT, NSRightArrowFunctionKey}};
+    unichar character = 0;
+    if (key >= 'A' && key <= 'Z') character = (unichar)(key + 32);
+    else if (key > 32 && key < 127) character = (unichar)key;
+    else if (key >= XXWIDGETS_KEY_F1 && key < XXWIDGETS_KEY_F1 + 24) character = (unichar)(NSF1FunctionKey + (key - XXWIDGETS_KEY_F1));
+    for (size_t i = 0; !character && i < sizeof(named) / sizeof(named[0]); ++i)
+        if (named[i].key == key) character = named[i].character;
+    return character ? [NSString stringWithCharacters:&character length:1] : @"";
+}
+static void show_menu_keys_in(NSMenu *menu, BOOL application)
+{
+    for (NSMenuItem *item in [menu itemArray]) {
+        unsigned int key = 0, modifiers = 0;
+        NSEventModifierFlags flags = 0;
+        int action = [item action] == @selector(terminate:) ? ACTION_EXIT : [item action] == @selector(action:) ? (int)[item tag] : ACTION_NONE;
+        if ([item submenu]) { show_menu_keys_in([item submenu], [menu indexOfItem:item] == 0 && menu == [NSApp mainMenu]); continue; }
+        /* About is in two menus: Help shows its key. */
+        if (action == ACTION_NONE || (application && action == ACTION_ABOUT)) continue;
+        const char *text = gui_shortcuts_user_menu_key((gui_shortcut_action)action);
+        if (!strcmp(text, "Cmd+?")) { /* the Mac help key, no key of its own for xxwidgets */
+            [item setKeyEquivalent:@"?"]; [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
+            continue;
+        }
+        if (text[0] && xxwidgets_shortcut_parse(text, &key, &modifiers) != XXWIDGETS_OK) key = 0;
+        if (modifiers & XXWIDGETS_MOD_META) flags |= NSEventModifierFlagCommand;
+        if (modifiers & XXWIDGETS_MOD_CTRL) flags |= NSEventModifierFlagControl;
+        if (modifiers & XXWIDGETS_MOD_ALT) flags |= NSEventModifierFlagOption;
+        if (modifiers & XXWIDGETS_MOD_SHIFT) flags |= NSEventModifierFlagShift;
+        [item setKeyEquivalent:menu_key_text(key)];
+        [item setKeyEquivalentModifierMask:flags];
+    }
+}
+static void show_menu_keys(void *user) { (void)user; show_menu_keys_in([NSApp mainMenu], NO); }
+
 /* Cmd+U does what the disabled Update database button does without an
  * updater: nothing, as on Windows. Report and Recent keep their beep. */
 static int shortcut_allowed(xxwidgets_widget *window, int action, void *user)
@@ -726,9 +774,6 @@ static void hook_settings_changed(void *user) { (void)user; save_settings(); }
  * include and exclude tag filters stay in the scan bar (Q3). */
 static int create_controls(void)
 {
-    xxwidgets_shortcut bindings[64];
-    char storage[1024];
-    size_t count;
     if (xxwidgets_die_main_panel_create(g_window, XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS, &g_main) != XXWIDGETS_OK)
         return 0;
     g_panel = xxwidgets_die_main_panel_scan_panel(g_main);
@@ -747,15 +792,9 @@ static int create_controls(void)
     if (xxwidgets_side_panel_set_item_enabled(g_side, XXWIDGETS_DIE_SIDE_UPDATE, gui_update_supported() ? 1 : 0) != XXWIDGETS_OK) return 0;
     NSButton *scan = xxwidgets_widget_native_handle(control(XXWIDGETS_SCAN_PANEL_SCAN));
     if ([scan isKindOfClass:[NSButton class]]) [scan setKeyEquivalent:@"\r"];
-    /* The shared table's macOS column (Cmd+Q, Cmd+? and Cmd+, belong to the
-     * menu bar); action = gui_shortcut_action. */
-    count = gui_shortcuts_bindings(GUI_SHORTCUTS_MACOS, 0, gui_update_supported(), bindings, sizeof(bindings) / sizeof(bindings[0]),
-                                   storage, sizeof(storage));
-    if (!count) return 0;
     /* The custom database is on until saved Options say otherwise. */
     return xxwidgets_scan_panel_set_databases(g_panel, XXWIDGETS_SCAN_DATABASE_CUSTOM) == XXWIDGETS_OK &&
-        xxwidgets_window_set_shortcut_filter(g_window, shortcut_allowed, NULL) == XXWIDGETS_OK &&
-        xxwidgets_window_set_shortcuts(g_window, bindings, count) == XXWIDGETS_OK;
+        xxwidgets_window_set_shortcut_filter(g_window, shortcut_allowed, NULL) == XXWIDGETS_OK;
 }
 
 /* Modal dialog smoke driver. smoke_begin arms a repeating NSTimer in
@@ -980,10 +1019,10 @@ static int smoke_content(NSWindow *window)
         return text && [[text string] hasPrefix:g_smoke.expected] && smoke_view(content, [NSButton class], "Copy all") &&
             smoke_view(content, [NSButton class], "Close") ? 1 : -1;
     case SMOKE_CHECK_SHORTCUTS:
-        /* The read-only Shortcuts table: the shared rows, and Close. */
-        g_smoke.waiting = "Shortcuts lacks its rows or Close";
+        /* The Shortcuts Editor: a row per action, OK and Cancel. */
+        g_smoke.waiting = "Shortcuts lacks its rows, OK or Cancel";
         if (text) return -1;
-        return rows > 0 && smoke_view(content, [NSButton class], "Close") ? 1 : 0;
+        return rows >= GUI_SHORTCUT_COUNT - 2 && smoke_view(content, [NSButton class], "OK") && smoke_view(content, [NSButton class], "Cancel") ? 1 : 0;
     case SMOKE_CHECK_QUESTION:
         /* The update question: its lines are labels; the closing line and both answers must be there. */
         g_smoke.waiting = "the update question lacks the update, version/date, its question or Yes/No";
@@ -1625,7 +1664,7 @@ static int smoke_test(NSString *path)
             if (!smoke_finish() || g_options_page != (gui_options_page_id)i) return 36 + (int)i;
         }
         /* 46-47: "Database folders…" (Cmd+Shift+D) with Escape; the close box. */
-        item = smoke_menu(ACTION_DATABASES, @"D");
+        item = smoke_menu(ACTION_DATABASES, @"d");
         g_pending = ACTION_NONE;
         if (item && [delegate validateMenuItem:item]) [delegate action:item];
         if (g_pending != ACTION_DATABASES || !smoke_options(GUI_OPTIONS_SCAN, SMOKE_ESCAPE, NULL)) return 46;
@@ -1784,13 +1823,25 @@ static int smoke_test(NSString *path)
                 }
             }
         }
-        /* 78-80: the right column's Shortcuts (Close), Options (on the last
+        /* 78-80: the right column's Shortcuts (Cancel), Options (on the last
          * page; Cancel) and About (Escape). */
         g_pending = ACTION_NONE; g_panel_pending = 0;
         if (!smoke_press(side_control(XXWIDGETS_DIE_SIDE_SHORTCUTS)) || !g_panel_pending || g_panel_action.id != XXWIDGETS_DIE_ACTION_SHORTCUTS ||
-            !smoke_begin("Shortcuts", SMOKE_BUTTON, SMOKE_CHECK_SHORTCUTS, "Close", nil)) return 78;
+            !smoke_begin("Shortcuts Editor", SMOKE_BUTTON, SMOKE_CHECK_SHORTCUTS, "Cancel", nil)) return 78;
         run_pending();
         if (!smoke_finish()) return 78;
+        /* A changed key reaches the menu; the key it had is free again. The
+         * smoke settings are in memory. */
+        {
+            unichar f9 = NSF1FunctionKey + 8;
+            NSString *changed = [NSString stringWithCharacters:&f9 length:1];
+            int bound = xxwidgets_settings_set_text(g_settings, "cdie/Shortcuts/Hash", "F9") == XXWIDGETS_OK &&
+                gui_shortcuts_user_start(g_settings, gui_update_supported(), show_menu_keys, NULL) == XXWIDGETS_OK &&
+                gui_shortcuts_user_install(g_window, 0) == XXWIDGETS_OK && smoke_menu(ACTION_HASH, changed) && !smoke_menu(ACTION_HASH, @"h");
+            if (xxwidgets_settings_set_text(g_settings, "cdie/Shortcuts/Hash", "") != XXWIDGETS_OK ||
+                gui_shortcuts_user_start(g_settings, gui_update_supported(), show_menu_keys, NULL) != XXWIDGETS_OK ||
+                gui_shortcuts_user_install(g_window, 0) != XXWIDGETS_OK || !smoke_menu(ACTION_HASH, @"h") || !bound) return 78;
+        }
         if (!smoke_press(side_control(XXWIDGETS_DIE_SIDE_OPTIONS)) || !g_panel_pending || g_panel_action.id != XXWIDGETS_DIE_ACTION_OPTIONS ||
             !smoke_options(g_options_page, SMOKE_BUTTON, "Cancel")) return 79;
         run_pending();
@@ -1967,6 +2018,10 @@ int main(int argc, char **argv)
             options_status = current_options(&values);
             if (options_status == XXWIDGETS_OK) settings_databases = gui_settings_load(g_settings, &values, &g_options_page);
             if (options_status == XXWIDGETS_OK) options_status = apply_options(&values);
+            /* The user's keys, in the window and in the menu bar (Cmd+Q, Cmd+?
+             * and Cmd+, belong to the menu); action = gui_shortcut_action. */
+            if (gui_shortcuts_user_start(g_settings, gui_update_supported(), show_menu_keys, NULL) != XXWIDGETS_OK ||
+                gui_shortcuts_user_install(g_window, 0) != XXWIDGETS_OK) { result = 1; goto finish; }
         }
         tags_status = refresh_panel_tags();
         {
@@ -1974,8 +2029,9 @@ int main(int argc, char **argv)
              * Qt's blocked signals); then Qt's 720 x 500 or the view's minimum. */
             int width = 0, height = 0, advanced = gui_frontend_advanced();
             if (xxwidgets_die_main_panel_set_advanced(g_main, advanced) != XXWIDGETS_OK ||
-                xxwidgets_die_main_panel_get_default_size(g_main, advanced, &width, &height) != XXWIDGETS_OK ||
-                xxwidgets_widget_set_frame(g_window, (xxwidgets_rect){0, 0, width, height}) != XXWIDGETS_OK ||
+                xxwidgets_die_main_panel_get_default_size(g_main, advanced, &width, &height) != XXWIDGETS_OK) { result = 1; goto finish; }
+            gui_window_size_load(g_settings, &width, &height);
+            if (xxwidgets_widget_set_frame(g_window, (xxwidgets_rect){0, 0, width, height}) != XXWIDGETS_OK ||
                 xxwidgets_die_main_panel_layout(g_main) != XXWIDGETS_OK) { result = 1; goto finish; }
         }
         sync_engine();

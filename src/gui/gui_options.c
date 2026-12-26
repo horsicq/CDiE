@@ -5,6 +5,7 @@
 #include "app/cdie_translation.h"
 #include <xxfclib/rt/xx_rt.h>
 #include <xxfclib/fs/xx_fs.h>
+#include <xxwidgets/xxwidgets_context_options.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -239,6 +240,33 @@ static void bind_commit(xxwidgets_options_page *page, commit_binding *binding, o
     page->destroy = commit_destroy;
     page->user = binding;
 }
+static xxwidgets_context_config context_entry(const char *program)
+{
+    return (xxwidgets_context_config){"cdie", "Scan with cdie", "*", program, XXWIDGETS_CONTEXT_CURRENT_USER};
+}
+
+char *gui_options_context_program(void)
+{
+    return xxwidgets_context_available() ? xxwidgets_context_program() : NULL;
+}
+
+int gui_options_context_registered(const char *program)
+{
+    xxwidgets_context_config entry = context_entry(program);
+    int registered = 0;
+    return program && xxwidgets_context_is_registered(&entry, &registered) == XXWIDGETS_OK && registered;
+}
+
+xxwidgets_status gui_options_context_apply(const char *program, gui_options_values *values)
+{
+    xxwidgets_context_config entry = context_entry(program);
+    xxwidgets_status status;
+    if (!program || !values->file.context_menu == !gui_options_context_registered(program)) return XXWIDGETS_OK;
+    status = xxwidgets_context_set_enabled(&entry, values->file.context_menu != 0);
+    if (status != XXWIDGETS_OK) values->file.context_menu = gui_options_context_registered(program);
+    return status;
+}
+
 xxwidgets_status gui_options_dialog(xxwidgets_widget *owner, const gui_options_host *host, gui_options_page_id *page, gui_options_values *values, int *accepted,
                                     int *databases_reloaded)
 {
@@ -281,13 +309,7 @@ xxwidgets_status gui_options_dialog(xxwidgets_widget *owner, const gui_options_h
     optimization_to_page(&session.previous_optimization, &features, &optimization);
     database_callbacks.browse = host->browse ? browse_database : NULL;
     scan_context = (gui_scan_options_page_context){&edited.scan, &edited.databases, database_callbacks, &session};
-#ifdef _WIN32
-    if (host->executable) {
-        xxwidgets_context_config context = {"cdie", "Scan with cdie", "*", host->executable, XXWIDGETS_CONTEXT_CURRENT_USER};
-        int registered = 0;
-        if (xxwidgets_context_is_registered(&context, &registered) == XXWIDGETS_OK) edited.file.context_menu = registered;
-    }
-#endif
+    if (host->executable) edited.file.context_menu = gui_options_context_registered(host->executable);
     for (i = 0; status == XXWIDGETS_OK && i < GUI_OPTIONS_PAGE_COUNT; ++i) {
         gui_options_page_id id = order[i];
         if (!(host->pages & GUI_OPTIONS_PAGE(id))) continue;

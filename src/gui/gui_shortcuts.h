@@ -4,8 +4,8 @@
 /* The main window's keyboard shortcuts, one table for the three desktop
  * frontends (DIE_LOOK.md 2.4): each action with its translatable name and its
  * keys on Windows, Linux and macOS (Ctrl becomes Cmd there). Frontends bind
- * the keys with xxwidgets_window_set_shortcuts; the Shortcuts button shows
- * the same table read-only (xxwidgets_shortcuts_dialog). */
+ * the keys through gui_shortcuts_user.h, which puts the user's own keys over
+ * this table; the Shortcuts button edits them. */
 #include <stddef.h>
 #include <xxwidgets/xxwidgets.h>
 #include <xxwidgets/xxwidgets_shortcuts_dialog.h>
@@ -57,13 +57,10 @@ size_t gui_shortcuts_bindings(gui_shortcut_platform platform, int action_base, i
  * action_base + a valid action. */
 gui_shortcut_action gui_shortcuts_action(int value, int action_base);
 
-/* The rows of the Shortcuts dialog for a platform: translated names (through
+/* The standard keys of a platform as rows to show: translated names (through
  * the cdie catalog) and the keys as shown, several joined with ", ". with_update
  * 0 leaves Update database out. Strings point into storage. Returns the row
  * count, 0 when out or storage is too small. */
 size_t gui_shortcuts_dialog_entries(gui_shortcut_platform platform, int with_update, xxwidgets_shortcut_entry *out, size_t capacity, char *storage, size_t storage_size);
-
-/* Opens the read-only Shortcuts dialog over owner for this platform. */
-xxwidgets_status gui_shortcuts_show(xxwidgets_widget *owner, int with_update);
 
 #endif

@@ -17,6 +17,8 @@
 #include "gui_disasm.h"
 #include "gui_settings.h"
 #include "app/cdie_translation.h"
+#include "app/cdie_paths.h"
+#include <xxfclib/rt/xx_rt.h>
 #include <xxwidgets/xxwidgets_forms.h>
 #include <xxfclib/io/xx_io.h>
 #include <xxfclib/strings/xx_string.h>
@@ -87,6 +89,10 @@ xxwidgets_status gui_frontend_apply_preferences(xxwidgets_app *app, const gui_op
     status = xxwidgets_app_set_disasm_options(app, &values->disasm);
     if (status != XXWIDGETS_OK) return status;
     gui_disasm_set_options(&values->disasm);
+    if (xxwidgets_app_color_scheme_available(app)) {
+        status = xxwidgets_app_set_color_scheme(app, (xxwidgets_color_scheme)values->appearance.color_scheme);
+        if (status != XXWIDGETS_OK) return status;
+    }
     status = xxwidgets_app_set_save_backup(app, values->file.save_backup);
     if (status != XXWIDGETS_OK) return status;
     status = gui_tree_set_scan_preferences(&values->scan);
@@ -309,10 +315,21 @@ char *gui_frontend_stored_language(int memory_only)
             memcpy(path, value->data.buffer.data, value->data.buffer.size);
             path[value->data.buffer.size] = 0;
         }
-        if (path && (!strcmp(path, "System") || !strcmp(path, "English") || !xx_io_file_exists_a(path))) {
+    }
+    /* A language's code or System names a bundled catalog; anything else is
+     * the path of a .po file, as older versions stored every language. */
+    if (path && strcmp(path, XXWIDGETS_TR_ENGLISH) && strcmp(path, XXWIDGETS_TR_SYSTEM) && !xxwidgets_tr_language_find(path)) {
+        if (!xx_io_file_exists_a(path)) {
             free(path);
             path = NULL;
         }
+    } else if (path || (!memory_only && !(value && value->type == XX_SETTINGS_VALUE_STRING && !value->data.buffer.size))) {
+        /* Nothing stored means System; an empty text is Detect It Easy's English. */
+        char *directory = cdie_translations_dir();
+        char *catalog = xxwidgets_tr_setting_catalog(directory, NULL, path, NULL);
+        xx_rt_free(directory);
+        free(path);
+        path = catalog;
     }
     gui_settings_close(store);
     return path;

@@ -158,12 +158,3 @@ size_t gui_shortcuts_dialog_entries(gui_shortcut_platform platform, int with_upd
     }
     return count;
 }
-
-xxwidgets_status gui_shortcuts_show(xxwidgets_widget *owner, int with_update)
-{
-    xxwidgets_shortcut_entry entries[ROW_COUNT];
-    char storage[1024];
-    size_t count = gui_shortcuts_dialog_entries(gui_shortcuts_platform(), with_update, entries, ROW_COUNT, storage, sizeof(storage));
-    if (!count) return XXWIDGETS_OUT_OF_MEMORY;
-    return xxwidgets_shortcuts_dialog(owner, entries, count);
-}

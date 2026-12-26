@@ -4,6 +4,7 @@
 #include "app/cdie_translation.h"
 #include "app/cdie_paths.h"
 #include <xxwidgets/xxwidgets_combobox.h>
+#include <xxwidgets/xxwidgets_context_options.h>
 #ifdef validate
 #undef validate
 #endif
@@ -17,8 +18,11 @@ enum {
     FIELD_BOOL,
     FIELD_TEXT,
     FIELD_UINT,
-    FIELD_COMBO
+    FIELD_COMBO,
+    FIELD_LANGUAGE /* a combo box over a language setting's text */
 };
+#define CHOICES_MAX 48
+#define LANGUAGES_MAX (CHOICES_MAX - 1) /* and a file */
 typedef struct extra_field {
     xxwidgets_widget *control;
     void *value;
@@ -28,13 +32,16 @@ typedef struct extra_field {
 } extra_field;
 typedef struct extra_page {
     gui_options_extra_values *config;
-    xxwidgets_widget *dialog, *widgets[64], *browse, *update, *choose, *color_select, *color_fore, *color_back, *message;
+    xxwidgets_widget *dialog, *widgets[64], *browse, *update, *choose, *color_select, *color_fore, *color_back, *message, *language;
     extra_field fields[20];
     size_t widget_count, field_count;
     int pending, selected_color;
     xxwidgets_disasm_color colors[XXWIDGETS_DISASM_COLOR_COUNT];
     int row;
     xxwidgets_rect bounds;
+    const char *languages[LANGUAGES_MAX]; /* setting values, in the list's order */
+    size_t language_count;
+    char language_file[GUI_PREFERENCE_PATH_MAX]; /* the last entry, unless empty */
 } extra_page;
 static xxwidgets_status control(extra_page *p, xxwidgets_kind type, const char *text, int x, int y, int width, int height, xxwidgets_widget **out)
 {
@@ -49,10 +56,11 @@ static xxwidgets_status control(extra_page *p, xxwidgets_kind type, const char *
 }
 static xxwidgets_status choices(xxwidgets_widget *w, const char *const *names, size_t count)
 {
-    xx_meta_string records[XXWIDGETS_DISASM_COLOR_COUNT];
-    xx_str_w_s labels[XXWIDGETS_DISASM_COLOR_COUNT];
+    xx_meta_string records[CHOICES_MAX];
+    xx_str_w_s labels[CHOICES_MAX];
     xxwidgets_status status = XXWIDGETS_OK;
     size_t i;
+    if (count > CHOICES_MAX) return XXWIDGETS_INVALID_ARGUMENT;
     memset(records, 0, sizeof(records));
     memset(labels, 0, sizeof(labels));
     for (i = 0; i < count; ++i) {
@@ -72,10 +80,44 @@ static xxwidgets_status choices(xxwidgets_widget *w, const char *const *names, s
     for (i = 0; i < count; ++i) xx_str_free_unicode(labels[i].data);
     return status;
 }
-static xxwidgets_status fill_field(extra_field *f, int defaults)
+/* The languages with a catalog. */
+static void find_languages(extra_page *p)
+{
+    char *directory = cdie_translations_dir();
+    size_t i;
+    p->languages[p->language_count++] = XXWIDGETS_TR_SYSTEM;
+    p->languages[p->language_count++] = XXWIDGETS_TR_ENGLISH;
+    for (i = 0; directory && i < xxwidgets_tr_language_count() && p->language_count < LANGUAGES_MAX; ++i) {
+        const char *code = xxwidgets_tr_language_at(i)->code;
+        char *path = strcmp(code, "en") ? xxwidgets_tr_catalog(directory, NULL, code) : NULL;
+        if (path) p->languages[p->language_count++] = code;
+        free(path);
+    }
+    xx_rt_free(directory);
+}
+/* Lists the languages and selects value: "System", "English" or empty, a code,
+ * or the path of a .po file, which gets its own entry. */
+static xxwidgets_status show_language(extra_page *p, xxwidgets_widget *combo, const char *value)
+{
+    const char *names[CHOICES_MAX];
+    size_t i, count = p->language_count, selected = count;
+    xxwidgets_status s;
+    if (!value[0]) value = XXWIDGETS_TR_ENGLISH;
+    for (i = 0; i < count; ++i) {
+        const xxwidgets_tr_language *language = xxwidgets_tr_language_find(p->languages[i]);
+        names[i] = language ? language->name : i ? CDIE_N_("English") : CDIE_N_("System");
+        if (!strcmp(value, p->languages[i])) selected = i;
+    }
+    if (selected == count && value != p->language_file) xx_rt_snprintf(p->language_file, sizeof(p->language_file), "%s", value);
+    if (p->language_file[0]) names[count++] = p->language_file;
+    s = choices(combo, names, count);
+    return s == XXWIDGETS_OK ? xxwidgets_widget_set_value(combo, (int)selected) : s;
+}
+static xxwidgets_status fill_field(extra_page *p, extra_field *f, int defaults)
 {
     const void *v = defaults ? f->default_value : f->value;
     char number[24];
+    if (f->kind == FIELD_LANGUAGE) return show_language(p, f->control, (const char *)v);
     if (f->kind == FIELD_BOOL || f->kind == FIELD_COMBO) return xxwidgets_widget_set_value(f->control, *(const int *)v);
     if (f->kind == FIELD_UINT) {
         xx_rt_snprintf(number, sizeof(number), "%u", *(const unsigned *)v);
@@ -91,15 +133,16 @@ static xxwidgets_status field(extra_page *p, int kind, const char *label, void *
     f->value = value;
     f->default_value = def;
     f->capacity = cap;
+    int combo = kind == FIELD_COMBO || kind == FIELD_LANGUAGE;
     if (kind == FIELD_BOOL) s = control(p, XXWIDGETS_CHECKBOX, label, 0, p->row, p->bounds.width, 1, &f->control);
     else {
         s = control(p, XXWIDGETS_LABEL, label, 0, p->row, 22, 1, NULL);
         if (s == XXWIDGETS_OK)
-            s = control(p, kind == FIELD_COMBO ? XXWIDGETS_COMBOBOX : XXWIDGETS_EDIT, "", 23, p->row, p->bounds.width - 23, kind == FIELD_COMBO ? 2 : 1, &f->control);
+            s = control(p, combo ? XXWIDGETS_COMBOBOX : XXWIDGETS_EDIT, "", 23, p->row, p->bounds.width - 23, combo ? 2 : 1, &f->control);
     }
     if (s == XXWIDGETS_OK) {
         ++p->field_count;
-        if (kind != FIELD_COMBO) s = fill_field(f, 0);
+        if (kind != FIELD_COMBO) s = fill_field(p, f, 0);
         if (out) *out = f->control;
     }
     p->row += 2;
@@ -157,6 +200,12 @@ static int read_fields(extra_page *p, int commit, char *error, size_t capacity)
         if (f->kind == FIELD_BOOL || f->kind == FIELD_COMBO) {
             if (xxwidgets_widget_get_value(f->control, &value) != XXWIDGETS_OK || value < 0) goto invalid;
             if (commit) *(int *)f->value = value;
+        } else if (f->kind == FIELD_LANGUAGE) {
+            if (xxwidgets_widget_get_value(f->control, &value) != XXWIDGETS_OK || value < 0) goto invalid;
+            const char *language = (size_t)value < p->language_count ? p->languages[value] : p->language_file;
+            if (strlen(language) >= f->capacity) goto invalid;
+            /* English stays "" when it was: Detect It Easy's own word for it. */
+            if (commit && (((char *)f->value)[0] || strcmp(language, XXWIDGETS_TR_ENGLISH))) strcpy((char *)f->value, language);
         } else {
             size_t cap = f->kind == FIELD_UINT ? sizeof(text) : f->capacity;
             if (cap > sizeof(text)) goto invalid;
@@ -214,14 +263,20 @@ static xxwidgets_status create(xxwidgets_widget *dialog, xxwidgets_rect bounds, 
         case GUI_OPTIONS_APPEARANCE:
             BOOL(CDIE_N_("Stay on top"), appearance.stay_on_top);
             BOOL(CDIE_N_("Single application"), appearance.single_application);
-            TEXT(CDIE_N_("Style"), appearance.style);
-            if (s == XXWIDGETS_OK) s = xxwidgets_widget_set_enabled(p->fields[p->field_count - 1].control, 0);
-            TEXT(CDIE_N_("QSS"), appearance.qss);
-            if (s == XXWIDGETS_OK) s = xxwidgets_widget_set_enabled(p->fields[p->field_count - 1].control, 0);
+            BOOL(CDIE_N_("Remember the window size"), appearance.remember_size);
+            if (s == XXWIDGETS_OK && xxwidgets_app_backend(xxwidgets_widget_app(dialog)) == XXWIDGETS_BACKEND_TUI)
+                s = xxwidgets_widget_set_enabled(p->fields[p->field_count - 1].control, 0);
+            if (s == XXWIDGETS_OK) s = field(p, FIELD_COMBO, CDIE_N_("Style"), &v->appearance.color_scheme, &d->appearance.color_scheme, 0, &w);
+            if (s == XXWIDGETS_OK) {
+                const char *styles[] = {CDIE_N_("System"), CDIE_N_("Light"), CDIE_N_("Dark")};
+                s = choices(w, styles, 3);
+            }
+            if (s == XXWIDGETS_OK) s = xxwidgets_widget_set_value(w, v->appearance.color_scheme);
+            /* Windows and the terminal only have their own. */
+            if (s == XXWIDGETS_OK && !xxwidgets_app_color_scheme_available(xxwidgets_widget_app(dialog))) s = xxwidgets_widget_set_enabled(w, 0);
+            find_languages(p);
             if (s == XXWIDGETS_OK)
-                s = control(p, XXWIDGETS_LABEL, CDIE_N_("System native appearance; Qt styles and QSS are unavailable."), 0, p->row, bounds.width, 1, NULL);
-            p->row += 2;
-            TEXT(CDIE_N_("Language (.po / System)"), appearance.language);
+                s = field(p, FIELD_LANGUAGE, CDIE_N_("Language"), v->appearance.language, d->appearance.language, sizeof(v->appearance.language), &p->language);
             if (s == XXWIDGETS_OK) s = control(p, XXWIDGETS_BUTTON, CDIE_N_("Choose translation..."), 23, p->row, 25, 1, &p->browse);
             p->row += 2;
             if (s == XXWIDGETS_OK)
@@ -233,16 +288,14 @@ static xxwidgets_status create(xxwidgets_widget *dialog, xxwidgets_rect bounds, 
             BOOL(CDIE_N_("Save last directory"), file.save_last_directory);
             BOOL(CDIE_N_("Save history"), file.save_recent_files);
             BOOL(CDIE_N_("Save backup"), file.save_backup);
-            BOOL(CDIE_N_("Add to context menu"), file.context_menu);
-#ifndef _WIN32
-            if (s == XXWIDGETS_OK) s = xxwidgets_widget_set_enabled(p->fields[p->field_count - 1].control, 0);
-#endif
+            /* Only what this system has. */
+#ifdef _WIN32
             BOOL(CDIE_N_("Set system environment variable"), file.set_environment);
-#ifndef _WIN32
-            if (s == XXWIDGETS_OK) s = xxwidgets_widget_set_enabled(p->fields[p->field_count - 1].control, 0);
-            if (s == XXWIDGETS_OK)
-                s = control(p, XXWIDGETS_LABEL, CDIE_N_("Explorer context menus and user PATH registration are Windows-only."), 0, p->row, bounds.width, 1, NULL);
 #endif
+            if (c->host->executable) {
+                BOOL(CDIE_N_("Add to context menu"), file.context_menu);
+                if (s == XXWIDGETS_OK) s = control(p, XXWIDGETS_LABEL, xxwidgets_context_hint(NULL), 0, p->row, bounds.width, 1, NULL);
+            }
             break;
         case GUI_OPTIONS_SIGNATURES:
             TEXT(CDIE_N_("Search signatures"), signatures.path);
@@ -377,7 +430,7 @@ static xxwidgets_status process(void *state)
         if (s == XXWIDGETS_OK && accepted) {
             c->values->disasm.font = o.font;
             for (size_t i = 0; i < p->field_count; ++i)
-                if (p->fields[i].value == c->values->disasm.font.family || p->fields[i].value == &c->values->disasm.font.point_size) s = fill_field(&p->fields[i], 0);
+                if (p->fields[i].value == c->values->disasm.font.family || p->fields[i].value == &c->values->disasm.font.point_size) s = fill_field(p, &p->fields[i], 0);
             return s;
         }
         if (s == XXWIDGETS_OK) return s;
@@ -392,17 +445,20 @@ static xxwidgets_status process(void *state)
         return open_page(p, url);
     }
     if (pending == 1) {
-        extra_field *f = &p->fields[c->id == GUI_OPTIONS_APPEARANCE ? 4 : 0];
+        extra_field *f = &p->fields[0];
         char initial[GUI_PREFERENCE_PATH_MAX];
-        if (xxwidgets_widget_get_text(f->control, initial, sizeof(initial), NULL) != XXWIDGETS_OK) return XXWIDGETS_OK;
+        if (c->id == GUI_OPTIONS_APPEARANCE) memcpy(initial, p->language_file, sizeof(initial));
+        else if (xxwidgets_widget_get_text(f->control, initial, sizeof(initial), NULL) != XXWIDGETS_OK) return XXWIDGETS_OK;
         if (c->id == GUI_OPTIONS_APPEARANCE) {
             /* No catalog chosen yet: start among the bundled ones (on macOS
              * inside the application bundle, which the picker cannot browse). */
-            char *bundled = !initial[0] || !strcmp(initial, "System") ? cdie_translations_dir() : NULL;
+            char *bundled = !initial[0] ? cdie_translations_dir() : NULL;
             s = xxwidgets_file_dialog(p->dialog, XXWIDGETS_FILE_DIALOG_OPEN, CDIE_TR("Choose translation"), bundled ? bundled : initial, &path, &accepted);
             xx_rt_free(bundled);
         } else s = gui_options_browse_for(c->host, GUI_OPTIONS_INFO, p->dialog, initial, &path, &accepted);
-        if (s == XXWIDGETS_OK && accepted && path) s = xxwidgets_widget_set_text(f->control, path);
+        if (s == XXWIDGETS_OK && accepted && path)
+            s = c->id == GUI_OPTIONS_APPEARANCE ? strlen(path) < sizeof(p->language_file) ? show_language(p, p->language, path) : XXWIDGETS_INVALID_ARGUMENT
+                                                : xxwidgets_widget_set_text(f->control, path);
         free(path);
         return s == XXWIDGETS_OK ? s : page_failure(p, CDIE_N_("No chooser opened; type the path."), s);
     }
@@ -413,7 +469,7 @@ static xxwidgets_status reset(void *state)
     extra_page *p = state;
     xxwidgets_status s = XXWIDGETS_OK;
     size_t i;
-    for (i = 0; s == XXWIDGETS_OK && i < p->field_count; ++i) s = fill_field(&p->fields[i], 1);
+    for (i = 0; s == XXWIDGETS_OK && i < p->field_count; ++i) s = fill_field(p, &p->fields[i], 1);
     if (p->color_select) {
         memcpy(p->colors, p->config->defaults->disasm.colors, sizeof(p->colors));
         if (s == XXWIDGETS_OK) s = show_color(p);
@@ -434,7 +490,7 @@ xxwidgets_status gui_options_extra_page(xxwidgets_options_page *page, const char
     memset(page, 0, sizeof(*page));
     page->title = title;
     page->width = 68;
-    page->height = values->id == GUI_OPTIONS_DISASM ? 23 : values->id == GUI_OPTIONS_APPEARANCE ? 18 : 12;
+    page->height = values->id == GUI_OPTIONS_DISASM ? 23 : values->id == GUI_OPTIONS_APPEARANCE ? 17 : 12;
     page->create = create;
     page->event = event;
     page->process = process;

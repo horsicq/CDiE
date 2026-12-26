@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "gui_main_actions.h"
+#include "gui_shortcuts_user.h"
 #include "gui_backend.h"
 #include "gui_frontend_preferences.h"
 #include "gui_options.h"
@@ -583,7 +584,7 @@ int gui_main_run_action(xxwidgets_widget *owner, xxwidgets_die_main_panel *panel
             if (hooks && hooks->with_update) CALL(update);
             return 1;
         case XXWIDGETS_DIE_ACTION_SHORTCUTS: {
-            xxwidgets_status status = gui_shortcuts_show(owner, hooks ? hooks->with_update : 0);
+            xxwidgets_status status = gui_shortcuts_user_edit(owner);
             if (status != XXWIDGETS_OK && status != XXWIDGETS_BUSY) {
                 char message[256];
                 cdie_translation_snprintf(message, sizeof(message), CDIE_N_("%s: %s"), CDIE_TR("Shortcuts"), gui_error_status_text(status));

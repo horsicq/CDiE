@@ -47,7 +47,9 @@ int gui_settings_load(xx_settings *store, gui_options_values *values, gui_option
  * Extra/Enabled under Scan/Die/Database) are never read or written and stay
  * as they are. The language is cdie/Lang; View/Lang
  * changes only to "" (English) or "System", the values both programs read
- * alike. Detect It Easy's one color per scan category is cdie's light theme
+ * alike. The keyboard shortcuts, the
+ * window size and the light or dark style are cdie's alone too, under cdie/.
+ * Detect It Easy's one color per scan category is cdie's light theme
  * color; the dark theme's stay in Scan/Color/Dark. View/Style, View/Qss,
  * File/Context and Detect It Easy's RecentFiles are never written. */
 int gui_settings_save(xx_settings *store, const gui_options_values *values, gui_options_page_id page);

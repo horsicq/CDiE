@@ -39,7 +39,7 @@ typedef struct gui_options_values {
 
 typedef struct gui_options_host {
     unsigned int pages;     /* GUI_OPTIONS_PAGE bits this frontend offers. */
-    const char *executable; /* File page: absolute UTF-8 program path (Windows). */
+    const char *executable; /* File page: absolute UTF-8 program path; NULL hides Add to context menu. */
     /* Folder chooser for Signatures; NULL disables Browse. Same contract as
      * xxwidgets_database_paths_callbacks.browse. */
     xxwidgets_status (*browse)(xxwidgets_widget *dialog, const char *initial, char **path, int *accepted, void *user);
@@ -60,6 +60,15 @@ void gui_preferences_set(const gui_options_values *values);
  * databases_reloaded reports a successfully committed database change. */
 xxwidgets_status gui_options_dialog(xxwidgets_widget *owner, const gui_options_host *host, gui_options_page_id *page, gui_options_values *values, int *accepted,
                                     int *databases_reloaded);
+
+/* The entry in the context menu of files: the system keeps it, not the
+ * settings. program (from gui_options_context_program, malloc'd; NULL where
+ * there is no such menu) is the host's executable. After an accepted dialog
+ * apply changes the entry when values differ from its state; when it cannot,
+ * values get the state back. */
+char *gui_options_context_program(void);
+int gui_options_context_registered(const char *program);
+xxwidgets_status gui_options_context_apply(const char *program, gui_options_values *values);
 
 /* Database folder pickers. Scan (signatures) and Info both call host->browse;
  * while it runs, gui_options_browse_page() names the asking page, so one

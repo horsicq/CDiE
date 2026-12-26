@@ -82,6 +82,7 @@ if(CDIE_BUILD_GUI OR CDIE_BUILD_UPDATER)
         "${_cdie_settings_src}/settings/xx_settings.c"
         "${_cdie_settings_src}/settings/xx_settings_ini.c"
         "${_cdie_settings_src}/settings/xx_settings_value.c"
+        "${_cdie_settings_src}/settings/xx_shortcuts.c"
         "${_cdie_settings_src}/global/xx_settings_global.c")
     if(WIN32)
         target_sources(cdie_settings PRIVATE

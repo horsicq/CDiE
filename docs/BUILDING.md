@@ -122,8 +122,10 @@ package from a fresh tree.
 
 The GUI provides file picking, file drops, Finder/Dock file opening, a parser
 selector, the result tree, full text reports, scan options and optimization
-settings. Cmd+O opens a file; Cmd+R, F5 or Return scans it. The Windows Explorer
-integration is specific to the Windows front end.
+settings. Cmd+O opens a file; Cmd+R, F5 or Return scans it. Options > File >
+Add to context menu adds the program to the menu of files: in Explorer, in
+Finder (Quick Actions or Services) and in the Linux file managers Dolphin,
+Nemo, Files and Caja.
 
 Run the Cocoa smoke test in a logged-in desktop session:
 

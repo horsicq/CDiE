@@ -23,6 +23,7 @@
  * older versions kept in cdie.ini / NTInfo/cdie (in both stores). */
 #define KEY_RECENT "cdie/RecentFiles"
 #define KEY_LANGUAGE "cdie/Lang"
+#define KEY_COLOR_SCHEME "cdie/Style" /* View/Style names a Qt style */
 #define KEY_MIGRATED "cdie/Migrated"
 #define KEY_QT_RECENT "RecentFiles"
 #define KEY_QT_LANGUAGE "View/Lang"
@@ -62,6 +63,7 @@ enum setting_kind {
     SK_BUFFER,         /* index 0 read, 1 file buffer; 0 or past INT32_MAX = default size, else clamped */
     SK_FEATURE,        /* index = CPU feature */
     SK_BYTES_PER_ROW,
+    SK_COLOR_SCHEME, /* System, Light or Dark */
     SK_PAGE
 };
 
@@ -102,7 +104,8 @@ typedef struct settings_snapshot {
     struct settings_snapshot *next;
 } settings_snapshot;
 
-#define SPEC_CAPACITY (98 + 3 * XX_SCAN_COLOR_COUNT + 3 * XXWIDGETS_DISASM_COLOR_COUNT)
+#define SPEC_CAPACITY (100 + 3 * XX_SCAN_COLOR_COUNT + 3 * XXWIDGETS_DISASM_COLOR_COUNT)
+static const char *const color_scheme_names[3] = {"System", "Light", "Dark"};
 static setting_spec specs[SPEC_CAPACITY];
 static size_t spec_count;
 static gui_options_values defaults;
@@ -708,6 +711,7 @@ static int specs_ready(void)
         size_t offset;
     } bools[] = {{"View/StayOnTop", offsetof(gui_options_values, appearance.stay_on_top)},
                  {"View/SingleApplication", offsetof(gui_options_values, appearance.single_application)},
+                 {"cdie/RememberSize", offsetof(gui_options_values, appearance.remember_size)},
                  {"View/Advanced", offsetof(gui_options_values, appearance.advanced)},
                  {"File/SaveLastDirectory", offsetof(gui_options_values, file.save_last_directory)},
                  {"File/SaveRecentFiles", offsetof(gui_options_values, file.save_recent_files)},
@@ -831,6 +835,7 @@ static int specs_ready(void)
     spec_add("Feature/FileBufferSize", SK_BUFFER)->index = 1;
     for (i = 0; i < 11; ++i) spec_add(feature_keys[i], SK_FEATURE)->index = i;
     spec_add("Hex/BytesPerRow", SK_BYTES_PER_ROW);
+    spec_add(KEY_COLOR_SCHEME, SK_COLOR_SCHEME);
     spec_add("Options/LastPage", SK_PAGE);
     /* Overflow means the table above outgrew SPEC_CAPACITY or a key buffer. */
     ready = spec_overflow ? -1 : 1;
@@ -938,6 +943,11 @@ static char *stored_canonical(const xx_settings *store, const setting_spec *spec
         case SK_BYTES_PER_ROW:
             return value_uint(value, &number) && (number == 8 || number == 16 || number == 24 || number == 32 || number == 48 || number == 64) ? number_text(number)
                                                                                                                                                : NULL;
+        case SK_COLOR_SCHEME:
+            text = value_text(value, &size);
+            for (flag = 0; text && flag < 3; ++flag)
+                if (same_text(text, size, color_scheme_names[flag], 1)) return text_dup(color_scheme_names[flag]);
+            return NULL;
         case SK_PAGE: return value_uint(value, &number) && number < GUI_OPTIONS_PAGE_COUNT ? number_text(number) : NULL;
         default: return NULL;
     }
@@ -968,6 +978,7 @@ static char *describe(const setting_spec *spec, const gui_options_values *values
         case SK_BUFFER: return number_text(spec->index ? now->optimization.file_buffer_size : now->optimization.buffer_size);
         case SK_FEATURE: return text_dup(*feature_field((gui_backend_optimization_options *)&now->optimization, spec->index) ? "true" : "false");
         case SK_BYTES_PER_ROW: return number_text(values->hex.bytes_per_row);
+        case SK_COLOR_SCHEME: return text_dup(color_scheme_names[values->appearance.color_scheme == 1 || values->appearance.color_scheme == 2 ? values->appearance.color_scheme : 0]);
         case SK_PAGE: return number_text((uint64_t)now->page);
         default: return NULL;
     }
@@ -1034,6 +1045,7 @@ static void apply(const setting_spec *spec, const char *text, gui_options_values
         case SK_BYTES_PER_ROW:
             if (parse_decimal(text, strlen(text), &number)) values->hex.bytes_per_row = (unsigned int)number;
             break;
+        case SK_COLOR_SCHEME: values->appearance.color_scheme = !strcmp(text, color_scheme_names[1]) ? 1 : !strcmp(text, color_scheme_names[2]) ? 2 : 0; break;
         case SK_PAGE:
             if (parse_decimal(text, strlen(text), &number)) *load->page = (gui_options_page_id)number;
             break;

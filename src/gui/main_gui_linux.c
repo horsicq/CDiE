@@ -8,7 +8,8 @@
 #include "../gui/gui_about.h"
 #include "../gui/gui_settings.h"
 #include "gui_main_actions.h"
-#include "gui_shortcuts.h"
+#include "gui_shortcuts_user.h"
+#include "gui_window_size.h"
 #include "global.h"
 #include <xxwidgets/xxwidgets.h>
 #include <xxwidgets/xxwidgets_combobox.h>
@@ -306,8 +307,10 @@ static void show_engine(tui_app *ui)
 static void default_size(tui_app *ui)
 {
     int width = 0, height = 0;
-    if (xxwidgets_die_main_panel_get_default_size(ui->main_panel, xxwidgets_die_main_panel_get_advanced(ui->main_panel), &width, &height) == XXWIDGETS_OK)
+    if (xxwidgets_die_main_panel_get_default_size(ui->main_panel, xxwidgets_die_main_panel_get_advanced(ui->main_panel), &width, &height) == XXWIDGETS_OK) {
+        gui_window_size_load(ui->settings, &width, &height);
         (void)xxwidgets_widget_set_frame(ui->window, (xxwidgets_rect){0, 0, width, height});
+    }
     (void)xxwidgets_die_main_panel_layout(ui->main_panel);
 }
 /* View/Advanced as stored (no event, no write), at its default size. */
@@ -355,14 +358,9 @@ static void on_event(xxwidgets_app *app, const xxwidgets_event *event, void *use
 
 static int create_controls(tui_app *ui, const char *path)
 {
-    xxwidgets_shortcut shortcuts[GUI_SHORTCUT_COUNT * 2];
-    char storage[512];
     unsigned int flags = XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS;
-    size_t count =
-        gui_shortcuts_bindings(GUI_SHORTCUTS_LINUX, SHORTCUT_BASE, gui_update_supported(), shortcuts, sizeof(shortcuts) / sizeof(shortcuts[0]), storage, sizeof(storage));
     char *tags;
     xxwidgets_status s;
-    if (!count) return 0;
     /* The panel sizes the window (its minimum, then Qt's default size). */
     if (xxwidgets_widget_create(ui->app, NULL, XXWIDGETS_WINDOW, gui_backend_app_title(), (xxwidgets_rect){4, 3, 132, 34}, &ui->window) != XXWIDGETS_OK ||
         xxwidgets_die_main_panel_create(ui->window, flags, &ui->main_panel) != XXWIDGETS_OK)
@@ -378,7 +376,7 @@ static int create_controls(tui_app *ui, const char *path)
     s = xxwidgets_scan_panel_set_available_tags(ui->panel, tags);
     gui_backend_free(tags);
     /* Windows' defaults: Deep, Heuristic and Verbose. */
-    if (s != XXWIDGETS_OK || xxwidgets_window_set_shortcuts(ui->window, shortcuts, count) != XXWIDGETS_OK ||
+    if (s != XXWIDGETS_OK ||
         xxwidgets_scan_panel_set_flags(ui->panel, XXWIDGETS_SCAN_DEEP | XXWIDGETS_SCAN_HEURISTIC | XXWIDGETS_SCAN_VERBOSE) != XXWIDGETS_OK ||
         xxwidgets_scan_panel_set_databases(ui->panel, XXWIDGETS_SCAN_DATABASE_CUSTOM) != XXWIDGETS_OK ||
         /* Update database is shown (Q2) and works only with an updater. */
@@ -524,15 +522,20 @@ static gui_update_result update_database(tui_app *ui, xxwidgets_widget *owner, c
     return result;
 }
 
-/* The shared Options window; Linux has no Explorer context menu page. */
+/* The shared Options window. */
 static void options_dialog(tui_app *ui, gui_options_page_id page)
 {
-    gui_options_host host = {(1u << GUI_OPTIONS_PAGE_COUNT) - 1u, NULL, browse_database, ui};
+    /* Smoke runs leave the user's menus alone. */
+    char *program = ui->quiet ? NULL : gui_options_context_program();
+    gui_options_host host = {(1u << GUI_OPTIONS_PAGE_COUNT) - 1u, program, browse_database, ui};
     gui_options_values values;
     int accepted = 0, reloaded = 0;
     xxwidgets_status status = current_options(ui, &values);
     ui->options_page = page;
     if (status == XXWIDGETS_OK) status = gui_options_dialog(ui->window, &host, &ui->options_page, &values, &accepted, &reloaded);
+    if (status == XXWIDGETS_OK && accepted && gui_options_context_apply(program, &values) != XXWIDGETS_OK)
+        show_message(ui, CDIE_TR("Cannot change the context menu."));
+    free(program);
     if (status != XXWIDGETS_OK) {
         report_window_error(ui, CDIE_TR("Options"), status);
         return;
@@ -752,6 +755,9 @@ static const char *load_settings(tui_app *ui, int memory_only)
     status = current_options(ui, &values);
     if (status == XXWIDGETS_OK) databases = gui_settings_load(ui->settings, &values, &ui->options_page);
     if (status == XXWIDGETS_OK) status = apply_options(ui, &values);
+    /* The user's keys over the shared table. */
+    if (status == XXWIDGETS_OK) status = gui_shortcuts_user_start(ui->settings, gui_update_supported(), NULL, NULL);
+    if (status == XXWIDGETS_OK) status = gui_shortcuts_user_install(ui->window, SHORTCUT_BASE);
     if (status == XXWIDGETS_OK && !gui_backend_db_paths_current("", "")) reload_tags(ui);
     if (status == XXWIDGETS_OK) status = gui_main_restore_tag_filters(ui->panel);
     /* View/Advanced (DIE_LOOK.md 2.1), read once before the window shows. */
@@ -915,6 +921,7 @@ cleanup:
     /* Changes only (View/Advanced was saved when it changed). */
     if (!smoke && ui.settings && ui.window) {
         gui_options_values values;
+        gui_window_size_save(ui.settings, ui.window);
         if (current_options(&ui, &values) == XXWIDGETS_OK) (void)gui_settings_save(ui.settings, &values, ui.options_page);
     }
     gui_frontend_instance_close();
@@ -923,6 +930,7 @@ cleanup:
     if (ui.main_panel) (void)xxwidgets_die_main_panel_destroy(ui.main_panel);
     cdie_translation_close();
     if (ui.app) (void)xxwidgets_app_destroy(ui.app);
+    gui_shortcuts_user_stop();
     gui_settings_close(ui.settings);
     gui_tree_reset();
     gui_backend_shutdown();

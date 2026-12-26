@@ -17,7 +17,8 @@ Unicode command-line and environment paths are converted to UTF-8. Options may
 precede or follow the initial file; `--` ends option recognition. An explicit
 `--translation` overrides the environment. Repeated explicit options use the
 last path. A missing path is an argument error. With neither option nor a
-nonempty environment value, the interface uses English.
+nonempty environment value, the language set in Options is used: the system's by
+default, English when it has no catalog.
 
 The catalog is loaded before controls are created, so initial captions, common
 buttons, scan options, status text and modal titles share the selected language.
@@ -33,9 +34,11 @@ from the main window, Options and the signature editor. The template
 xxwidgets source tree. Built frontend directories carry a `translations` folder
 beside the executable; a macOS bundle carries it in `Contents/Resources`.
 Linux installation puts catalogs in `share/cdie/translations` under the install
-prefix (the FHS layout beside die in `lib/cdie`). With the language field empty
-or `System`, Options > Appearance > "Choose translation..." opens in whichever
-of these folders exists (`cdie_translations_dir()`), including the one inside
+prefix (the FHS layout beside die in `lib/cdie`). Options > Appearance > Language
+lists the catalogs found there under the languages' own names, with `System`
+(the system's language, the default) and `English`; the setting `cdie/Lang`
+keeps the language's code. "Choose translation..." adds another .po file to the
+list and opens in whichever of these folders exists (`cdie_translations_dir()`), including the one inside
 the macOS bundle. The command-line path is interpreted relative to the current directory;
 use an absolute path when launching from other directories.
 

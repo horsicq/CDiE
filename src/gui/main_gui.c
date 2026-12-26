@@ -77,7 +77,8 @@
 #include "gui_update.h"
 #include "gui_error.h"
 #include "gui_main_actions.h"
-#include "gui_shortcuts.h"
+#include "gui_shortcuts_user.h"
+#include "gui_window_size.h"
 #include "resource.h"
 
 #if defined(_M_ARM64) || defined(_M_ARM64EC) || defined(_M_ARM) || defined(__aarch64__) || defined(__arm__)
@@ -1102,12 +1103,9 @@ static int shortcut_allowed(xxwidgets_widget *window, int action, void *user)
 
 static int create_controls(void)
 {
-    static xxwidgets_shortcut shortcuts[2 * GUI_SHORTCUT_COUNT];
-    static char storage[1024];
     static const xxwidgets_scan_panel_control_id facts[4] = {XXWIDGETS_SCAN_PANEL_ENDIANNESS, XXWIDGETS_SCAN_PANEL_MODE, XXWIDGETS_SCAN_PANEL_ARCHITECTURE,
                                                              XXWIDGETS_SCAN_PANEL_TYPE};
     xxwidgets_file_name_bar *bar;
-    size_t count;
     int i;
     /* Update database is in the right column above Shortcuts (Q2), disabled
      * without an updater; the tag filters stay in the scan bar (Q3). */
@@ -1152,12 +1150,8 @@ static int create_controls(void)
     if (gui_update_supported() && xxwidgets_side_panel_set_item_enabled(g_side, XXWIDGETS_DIE_SIDE_UPDATE, 1) != XXWIDGETS_OK) return 0;
     if (!SetWindowSubclass(native(g_window), window_subclass, 1, 0)) return 0;
     if (xxwidgets_window_set_accept_file_drops(g_window, 1) != XXWIDGETS_OK) return 0;
-    /* One shortcut table for the three desktop frontends (gui_shortcuts.c):
-     * every key the old buttons had keeps working, the tools' too. */
-    count = gui_shortcuts_bindings(gui_shortcuts_platform(), ACTION_SHORTCUT, gui_update_supported(), shortcuts, sizeof(shortcuts) / sizeof(shortcuts[0]), storage,
-                                   sizeof(storage));
-    if (!count || xxwidgets_window_set_shortcut_filter(g_window, shortcut_allowed, NULL) != XXWIDGETS_OK) return 0;
-    return xxwidgets_window_set_shortcuts(g_window, shortcuts, count) == XXWIDGETS_OK;
+    /* The keys are bound with the settings (gui_shortcuts_user.h). */
+    return xxwidgets_window_set_shortcut_filter(g_window, shortcut_allowed, NULL) == XXWIDGETS_OK;
 }
 
 /* Explicit --smoke-test mode validates the real GUI and modal ownership with
@@ -3419,7 +3413,7 @@ static unsigned int smoke_views(int loaded)
 static int smoke_right_column(void)
 {
     /* Shortcuts is modal to the main window only (XXWIDGETS_WINDOW_MODAL). */
-    if (!smoke_begin_ex(L"Shortcuts", SMOKE_SHORTCUTS, 0)) return 0;
+    if (!smoke_begin_ex(L"Shortcuts Editor", SMOKE_SHORTCUTS, 0)) return 0;
     if (smoke_click_action(g_shortcutsButton, 1) != XXWIDGETS_DIE_ACTION_SHORTCUTS || !smoke_finish()) return 0;
     if (!smoke_begin_page(L"Scan", SMOKE_PAGE_CANCEL, 1)) return 0;
     if (smoke_click_action(g_options, 1) != XXWIDGETS_DIE_ACTION_OPTIONS || !smoke_finish()) return 0;
@@ -4365,6 +4359,13 @@ int gui_run(void)
         else if (!stored) startup_error = CDIE_TR("Saved options cannot be read; the defaults are used.");
         if (status == XXWIDGETS_OK) status = apply_options(&values);
         if (status != XXWIDGETS_OK) report_ui_error("Apply saved options", status);
+        /* The user's keys over the shared table: every key the old buttons
+         * had keeps working, the tools' too. */
+        if (gui_shortcuts_user_start(g_settings, gui_update_supported(), NULL, NULL) != XXWIDGETS_OK ||
+            gui_shortcuts_user_install(g_window, ACTION_SHORTCUT) != XXWIDGETS_OK) {
+            result = 1;
+            goto finish;
+        }
     }
     status = refresh_panel_tags();
     if (status != XXWIDGETS_OK) report_ui_error(CDIE_N_("Load signature tags"), status);
@@ -4376,6 +4377,7 @@ int gui_run(void)
         int width = 0, height = 0, advanced = gui_frontend_advanced() ? 1 : 0;
         status = xxwidgets_die_main_panel_set_advanced(g_main, advanced);
         if (status == XXWIDGETS_OK) status = xxwidgets_die_main_panel_get_default_size(g_main, advanced, &width, &height);
+        if (status == XXWIDGETS_OK) gui_window_size_load(g_settings, &width, &height);
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_frame(g_window, (xxwidgets_rect){0, 0, width, height});
         /* set_frame emits no RESIZE: lay the panel out over the new client area. */
         if (status == XXWIDGETS_OK) status = xxwidgets_die_main_panel_layout(g_main);
@@ -4436,8 +4438,10 @@ finish:
     gui_frontend_instance_close();
     if (!smoke && !g_settingsSmoke && !g_updateSmoke && g_settings && g_main) {
         gui_options_values final_values;
+        gui_window_size_save(g_settings, g_window);
         if (current_options(&final_values) == XXWIDGETS_OK) (void)gui_settings_save(g_settings, &final_values, g_optionsPage);
     }
+    gui_shortcuts_user_stop();
     gui_settings_close(g_settings);
     g_settings = NULL;
     gui_tree_reset();
