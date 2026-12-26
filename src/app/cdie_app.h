@@ -48,6 +48,16 @@
 
 #include <xxfclib/list/xx_list.h>
 
+/**
+ * @brief Let the engine load a large file whole where memory is plentiful.
+ *
+ * Dozens of signatures search a whole file. Past the library's limit (256 MB)
+ * each of them reads it from the disk again. An eighth of the physical memory,
+ * 1 GiB at most, replaces that limit where it is larger; 32-bit builds keep
+ * the library's. A file whose block cannot be allocated is streamed as before.
+ */
+void cdie_raise_file_memory_limit(void);
+
 /** @brief True when something exists at @p pPath. */
 int cdie_path_exists(const char *pPath);
 

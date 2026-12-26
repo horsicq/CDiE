@@ -904,6 +904,7 @@ int x_main(int argc, char *argv[])
     }
 
     /* Before any engine work, so every mode below uses them. */
+    cdie_raise_file_memory_limit();
     if (nBufferSize) xx_set_buffer_size(nBufferSize);
     if (nFileBufferSize) xx_set_file_buffer_size(nFileBufferSize);
 

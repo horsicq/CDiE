@@ -46,7 +46,8 @@ platforms, including when an older build cache enables `CDIE_BUILD_TUI`.
 
 The internal CMake targets remain `cdie_gui` and `cdie`. Select the supported
 frontends with `CDIE_BUILD_GUI` and `CDIE_BUILD_CONSOLE`; the console is always
-disabled on macOS. The GUI requires CMake 3.21+ and `xxwidgets` (set
+disabled on macOS unless `CDIE_MACOS_CONSOLE=ON` asks for a development build
+of `src/console/diec` for profiling. The GUI requires CMake 3.21+ and `xxwidgets` (set
 `CDIE_XXWIDGETS_DIR` to override its location). Linux additionally requires
 `pkg-config` and GTK 3 development files (`gtk+-3.0` >= 3.16), for example:
 

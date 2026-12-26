@@ -177,6 +177,7 @@ int gui_backend_init(void)
         return g_bMainLoaded;
     }
 
+    cdie_raise_file_memory_limit();
     xx_scan_options_init(&g_options);
     xx_rt_memset(&g_db, 0, sizeof(g_db));
 

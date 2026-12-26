@@ -24,6 +24,9 @@
 #if defined(__APPLE__) && !defined(_XOPEN_SOURCE)
 #define _XOPEN_SOURCE 700
 #endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE /* _SC_PHYS_PAGES */
+#endif
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -32,6 +35,7 @@
 #include "cdie_app.h"
 
 #include <xxfclib/fs/xx_fs.h>
+#include <xxfclib/global/xx_global.h>
 #include <xxfclib/rt/xx_rt.h>
 
 #if defined(_WIN32)
@@ -46,6 +50,32 @@
 #include <stdlib.h>
 #endif
 #endif
+
+/* 0 where the system does not say. */
+static uint64_t cdie_physical_memory(void)
+{
+#if defined(_WIN32)
+    MEMORYSTATUSEX status;
+    status.dwLength = sizeof(status);
+    return GlobalMemoryStatusEx(&status) ? (uint64_t)status.ullTotalPhys : 0;
+#elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+    long nPages = sysconf(_SC_PHYS_PAGES);
+    long nPageSize = sysconf(_SC_PAGESIZE);
+    return nPages > 0 && nPageSize > 0 ? (uint64_t)nPages * (uint64_t)nPageSize : 0;
+#else
+    return 0;
+#endif
+}
+
+void cdie_raise_file_memory_limit(void)
+{
+    const uint64_t nMaximum = (uint64_t)1024 * 1024 * 1024;
+    uint64_t nLimit = cdie_physical_memory() / 8;
+
+    if (sizeof(void *) <= 4) return;
+    if (nLimit > nMaximum) nLimit = nMaximum;
+    if (nLimit > xx_get_file_memory_limit()) xx_set_file_memory_limit(nLimit);
+}
 
 int cdie_path_exists(const char *pPath)
 {
