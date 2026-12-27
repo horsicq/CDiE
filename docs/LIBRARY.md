@@ -80,7 +80,7 @@ it does upstream. `DIE_LoadDatabase*` loads once into the library and returns
 Flags are interpreted as `XScanEngine::setScanFlags` does, including its current
 omission of `DIE_RESULTASTSV`. Combined result bits use ScanItemModel's exact
 precedence: CSV, JSON, TSV, XML, then text. The library adapts cdie's console
-XML element names and Unknown capitalization to the ScanItemModel spelling;
+XML element names to the ScanItemModel spelling;
 text, JSON, XML and CSV have been byte-compared with the Qt library. Results
 remain in signature-priority order unless the undocumented sort bit
 `0x02000000` is set; the console scanner normally sorts by result priority.

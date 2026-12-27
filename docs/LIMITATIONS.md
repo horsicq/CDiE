@@ -308,7 +308,7 @@ depends on the backend. Reopen after changes. No console Symbols mode is added.
 `die.dll` matches the 14-export ABI of horsicq/die_library 0.1.0, including
 the x86/x64 calling conventions, VB progress callback, ownership functions,
 database reuse and the reference formatter's flag precedence. The library
-adapts cdie's XML/CSV console spelling to ScanItemModel's spelling, so the
+adapts cdie's XML console spelling to ScanItemModel's spelling, so the
 same detection records serialize byte-for-byte as the Qt library.
 
 The DLL does not replace cdie's detection engine with Qt. Therefore an engine
@@ -409,13 +409,14 @@ before then is not printed. A ZIP whose entries disagree with their local
 headers, overlap or share data is scanned as Binary, as `XZip::isValid`
 requires.
 
-The structured formats still differ from `diec` 4.0.0 in two ways. `diec`
-nests the record of an overlay, resource or archive-member scan inside its
-parent's values (JSON) or in an element named after the child's heading
-(XML); cdie lists children flat, with their `archive_member` and
-`offsetbasis` fields, in `<file-part>` elements. CSV and TSV write the type of
-an unknown result in lower case (`unknown`, as older `diec` versions do) where
-`diec` 4.0.0 writes `Unknown`. Text output, the acceptance criterion, matches.
+The structured formats have the layout of `diec`: the scan of an overlay,
+resource or archive member is nested inside its parent, among the parent's
+values (JSON) or elements (XML), and types are written unchanged (`Unknown`,
+`~protection`). Two differences remain. In XML `diec` uses the heading as the
+element name, which for a part (`<Overlay: ZIP [Offset = ...]>`) no XML parser
+accepts; cdie writes `<file-part type="Overlay: ZIP [Offset = ...]">`. In JSON
+cdie adds `archive_member`, `archive_size` and `archive_compressed` to the
+scan of an archive member.
 
 `--recursivescan` is implemented for walking directories on disk and, as in
 `diec` 4.0.0, also turns on resource and overlay scanning. Scanning

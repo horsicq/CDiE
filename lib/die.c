@@ -106,15 +106,45 @@ static void die_options_from_flags(xx_scan_options *pOptions, unsigned int nFlag
     pOptions->result_as_tsv = 0;
 }
 
+/* Appends an escaped attribute value as plain text. */
+static void die_append_unescaped(xx_buf_t *pOutput, const char *pText, size_t nSize)
+{
+    static const struct {
+        const char *pName;
+        char nChar;
+    } aEntities[] = {{"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}};
+    size_t i = 0;
+
+    while (i < nSize) {
+        size_t k;
+
+        for (k = 0; k < sizeof(aEntities) / sizeof(aEntities[0]); k++) {
+            size_t nName = xx_rt_strlen(aEntities[k].pName);
+
+            if ((nName <= nSize - i) && (xx_rt_strncmp(pText + i, aEntities[k].pName, nName) == 0)) {
+                xx_buf_append_char(pOutput, aEntities[k].nChar);
+                i += nName;
+                break;
+            }
+        }
+
+        if (k == sizeof(aEntities) / sizeof(aEntities[0])) xx_buf_append_char(pOutput, pText[i++]);
+    }
+}
+
 /* cdie's console XML deliberately uses a schema-stable <file-part type="...">
- * element. ScanItemModel instead uses the displayed part name as the element
- * name. Adapt only the library result so diec keeps its own public schema. */
+ * element. ScanItemModel instead uses the displayed heading as the element
+ * name, even where that is not a valid XML name. Adapt only the library result
+ * so diec keeps its own public schema. */
 static char *die_compat_xml(const char *pText)
 {
     static const char sOpen[] = "<file-part type=\"";
     static const char sClose[] = "</file-part>";
-    static const char sUnknown[] = "type=\"unknown\"";
-    char aNames[64][64];
+    /* The formatter never nests this deep (RESULT_TREE_DEPTH_MAX). */
+    struct {
+        const char *pName;
+        size_t nSize;
+    } aNames[128];
     int nDepth = 0;
     const char *p = pText ? pText : "";
     xx_buf_t output;
@@ -125,45 +155,32 @@ static char *die_compat_xml(const char *pText)
         if (xx_rt_strncmp(p, sOpen, sizeof(sOpen) - 1) == 0) {
             const char *pName = p + sizeof(sOpen) - 1;
             const char *pQuote = pName;
-            const char *pEnd = NULL;
-            size_t nName = 0;
 
             while ((*pQuote != 0) && (*pQuote != '\"')) {
                 pQuote++;
             }
 
-            pEnd = pQuote;
-            while ((*pEnd != 0) && (*pEnd != '>')) {
-                pEnd++;
-            }
-
-            nName = (size_t)(pQuote - pName);
             xx_buf_append_char(&output, '<');
-            xx_buf_append(&output, pName, nName);
-            xx_buf_append(&output, pQuote + ((*pQuote == '\"') ? 1 : 0), (size_t)(pEnd - pQuote - ((*pQuote == '\"') ? 1 : 0) + ((*pEnd == '>') ? 1 : 0)));
+            die_append_unescaped(&output, pName, (size_t)(pQuote - pName));
 
-            if ((nDepth < (int)(sizeof(aNames) / sizeof(aNames[0]))) && (nName + 1 < sizeof(aNames[0])) && (pEnd > p) && (pEnd[-1] != '/')) {
-                xx_rt_memcpy(aNames[nDepth], pName, nName);
-                aNames[nDepth][nName] = 0;
-                nDepth++;
+            if (nDepth < (int)(sizeof(aNames) / sizeof(aNames[0]))) {
+                aNames[nDepth].pName = pName;
+                aNames[nDepth].nSize = (size_t)(pQuote - pName);
             }
 
-            p = pEnd + ((*pEnd == '>') ? 1 : 0);
+            nDepth++;
+            p = pQuote + ((*pQuote == '\"') ? 1 : 0);
         } else if (xx_rt_strncmp(p, sClose, sizeof(sClose) - 1) == 0) {
             xx_buf_append_str(&output, "</");
 
-            if (nDepth > 0) {
-                nDepth--;
-                xx_buf_append_str(&output, aNames[nDepth]);
-            } else {
-                xx_buf_append_str(&output, "file-part");
+            if (nDepth > 0) nDepth--;
+
+            if (nDepth < (int)(sizeof(aNames) / sizeof(aNames[0]))) {
+                die_append_unescaped(&output, aNames[nDepth].pName, aNames[nDepth].nSize);
             }
 
             xx_buf_append_char(&output, '>');
             p += sizeof(sClose) - 1;
-        } else if (xx_rt_strncmp(p, sUnknown, sizeof(sUnknown) - 1) == 0) {
-            xx_buf_append_str(&output, "type=\"Unknown\"");
-            p += sizeof(sUnknown) - 1;
         } else {
             xx_buf_append_char(&output, *p++);
         }
@@ -178,39 +195,12 @@ static char *die_compat_xml(const char *pText)
     return xx_buf_detach(&output, NULL);
 }
 
-static char *die_compat_csv(const char *pText)
-{
-    const char *p = pText ? pText : "";
-    int bLineStart = 1;
-    xx_buf_t output;
-
-    xx_buf_init(&output);
-
-    while (*p != 0) {
-        if (bLineStart && (xx_rt_strncmp(p, "unknown;", 8) == 0)) {
-            xx_buf_append_str(&output, "Unknown;");
-            p += 8;
-            bLineStart = 0;
-        } else {
-            char nChar = *p++;
-            xx_buf_append_char(&output, nChar);
-            bLineStart = (nChar == '\n');
-        }
-    }
-
-    return xx_buf_detach(&output, NULL);
-}
-
 /* Formats a result the same way the console (and ScanItemModel) does. */
 static char *die_format(xx_scan_result *pResult, xx_scan_options *pOptions)
 {
     /* ScanItemModel::toString tests the formats in this exact order. */
     if (pOptions->result_as_csv) {
-        char *pRaw = xx_scan_format_csv(pResult, pOptions, ';');
-        char *pResultText = die_compat_csv(pRaw);
-
-        xx_rt_free(pRaw);
-        return pResultText;
+        return xx_scan_format_csv(pResult, pOptions, ';');
     }
 
     if (pOptions->result_as_json) {

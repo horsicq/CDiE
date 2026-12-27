@@ -464,7 +464,7 @@ See [JS_ENGINE.md](JS_ENGINE.md).
   member scan limit reached (10000)".
   Records retain the member name, packed extent and compression state.
   Compressed child offsets refer to decoded data; stored child offsets refer
-  to the original input. GUI, text and JSON output identify these separately.
+  to the original input. Every output reports the packed position instead.
 * `die_engine/xx_die_engine_legacy.c` — compatibility wrappers for existing
   callers. Default automatic scans preserve the Binary/COM fallback passes;
   explicit file types run one interpretation. Parent-format, resource, archive or overlay flags
