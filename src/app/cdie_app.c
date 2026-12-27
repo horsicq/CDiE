@@ -221,18 +221,6 @@ char *cdie_path_native(const char *pPath)
     return pResult;
 }
 
-/* Plain name order, ignoring whether the entry is a directory. xx_fs_list_dir
- * hands entries back with directories first; re-sorting here is what keeps a
- * subdirectory's contents printed at the point its own name falls, which is
- * the order cdie has always produced. */
-static int cdie_entry_name_cmp(const void *pLeft, const void *pRight)
-{
-    const xx_fs_entry_t *pA = *(const xx_fs_entry_t *const *)pLeft;
-    const xx_fs_entry_t *pB = *(const xx_fs_entry_t *const *)pRight;
-
-    return xx_rt_strcmp(pA->name, pB->name);
-}
-
 void cdie_find_files(const char *pPath, xx_list_t *pList, int bRecursive)
 {
     xx_list_t entries;
@@ -259,7 +247,7 @@ void cdie_find_files(const char *pPath, xx_list_t *pList, int bRecursive)
     if (!xx_list_init(&entries, sizeof(xx_fs_entry_t *), NULL)) {
         return;
     }
-    if (!xx_fs_list_dir(pPath, &entries)) {
+    if (!xx_fs_list_dir_nofollow(pPath, &entries, XX_FS_SORT_NAME)) {
         nCount = xx_list_count(&entries);
         for (i = 0; i < nCount; i++) {
             xx_fs_entry_free(*(xx_fs_entry_t **)xx_list_at(&entries, i));
@@ -269,10 +257,6 @@ void cdie_find_files(const char *pPath, xx_list_t *pList, int bRecursive)
     }
 
     nCount = xx_list_count(&entries);
-
-    if (nCount > 1) {
-        xx_rt_qsort(xx_list_at(&entries, 0), nCount, sizeof(xx_fs_entry_t *), cdie_entry_name_cmp);
-    }
 
     for (i = 0; i < nCount; i++) {
         xx_fs_entry_t *pEntry = *(xx_fs_entry_t **)xx_list_at(&entries, i);

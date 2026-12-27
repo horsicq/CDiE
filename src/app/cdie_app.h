@@ -87,6 +87,9 @@ char *cdie_path_native(const char *pPath);
  *
  * @p pList must have `elem_size == sizeof(char *)`.
  *
+ * Explicit targets may be links. Skip links encountered while listing a
+ * directory to avoid cycles and duplicate results.
+ *
  * The ORDER here is part of cdie's printed output, because -r prints one block
  * per file in exactly this sequence. Entries are walked in plain name order and
  * a subdirectory is descended at the point its own name falls -- so a file
