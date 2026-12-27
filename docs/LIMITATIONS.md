@@ -64,13 +64,13 @@ against a real sample.
 
 Not implemented:
 
-* **The deep format validator.** `isChecksumCorrect()`,
-  `isEntryPointCorrect()`, `isSectionAlignmentCorrect()`,
-  `isFileAlignmentCorrect()`, `isHeaderCorrect()`,
-  `isRelocsTableCorrect()`, `isImportTableCorrect()`,
-  `isExportTableCorrect()`, `isResourcesTableCorrect()` and
-  `isSectionsTableCorrect()` all report "correct";
-  `getFormatMessages()` returns an empty array.
+* **The deep format validator, partly.** For PE files `isEntryPointCorrect()`,
+  `isSectionsTableCorrect()`, `isImportTableCorrect()` and
+  `isExportTableCorrect()` check the file as the Qt version does.
+  `isChecksumCorrect()`, `isSectionAlignmentCorrect()`,
+  `isFileAlignmentCorrect()`, `isHeaderCorrect()`, `isRelocsTableCorrect()`
+  and `isResourcesTableCorrect()` report "correct", also as the Qt version
+  does. `getFormatMessages()` returns an empty array.
 
 * **Decompression.** `detectZLIB()`, `detectGZIP()` and `detectZIP()` return
   `-1`; `decompressBytes()` and `getCompressedDataSize()` are not exposed and
