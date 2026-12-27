@@ -910,6 +910,37 @@ char *gui_backend_signature_source(const char *signature)
     return source;
 }
 
+char *gui_backend_signature_decompiled(const char *signature)
+{
+    const DBSignature *record = find_signature(signature);
+    char *text, *source;
+    if (!record || !record->pText || !js_is_bytecode(record->pText, record->nSize)) return NULL;
+    text = js_decompile_bytecode(record->pText, record->nSize);
+    source = text ? cdie_strdup(text) : NULL;
+    js_free_decompiled(text);
+    return source;
+}
+
+/* One input, as the debugger requires: no child scans of its parts. */
+static void debug_options(xx_scan_options *options)
+{
+    *options = g_options;
+    options->recursive_scan = false;
+    options->all_types_scan = false;
+    options->overlay_scan = false;
+    options->resources_scan = false;
+    options->archives_scan = false;
+}
+
+int gui_backend_debug_target(int type_id, DBase **database, xx_scan_options *options, XFileType *file_type)
+{
+    if (!g_bInited || type_id < 0 || (type_id && !gui_selectable_file_type(type_id))) return 0;
+    *database = &g_db;
+    debug_options(options);
+    *file_type = (XFileType)gui_scan_file_type(type_id);
+    return 1;
+}
+
 static void append_log(const char *text, void *user)
 {
     xx_buf_append_str((xx_buf_t *)user, text);
@@ -935,13 +966,7 @@ int gui_backend_run_signature(const char *path, int type_id, const char *signatu
     config.log_user = &log;
     config.signature_source = source;
     config.signature_name = signature;
-    /* One input, as the debugger requires: no child scans of its parts. */
-    options = g_options;
-    options.recursive_scan = false;
-    options.all_types_scan = false;
-    options.overlay_scan = false;
-    options.resources_scan = false;
-    options.archives_scan = false;
+    debug_options(&options);
     ok = die_engine_scan_file_type_debug_pd(path, &g_db, &options, (XFileType)type_id, &result, NULL, &config);
     detected = ok ? xx_scan_format_text(&result, &options) : NULL;
     if (detected) {

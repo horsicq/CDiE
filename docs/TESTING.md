@@ -57,7 +57,11 @@ To compare with a reference executable, configure
 `cdie.reference`, comparing the same generated corpus and isolated databases
 in both default and all-types modes. By default every output mode is checked.
 Only CRLF is normalized; spaces, trailing newlines, stderr and exit codes
-remain significant. Timeouts fail the test.
+remain significant. Timeouts fail the test. The runner checks the reference's
+`--help` for `-f` and `--nocolor` before using them. For a Qt debug build,
+set `QT_LOGGING_RULES='*.debug=false'` to keep timing traces off stderr.
+With Qt 4.1, `p,j,c,t` checks the four byte-compatible layouts. XML uses the
+different element names documented in LIMITATIONS.md.
 
 Reference versions matter. The local 3.21 executable matches this suite's JSON
 cases, but has existing differences in XML element shape, trailing newlines
@@ -613,6 +617,8 @@ Cancellation before and during I/O returns no partial model. A POSIX PTY opens
 the actual worker/progress/result modal and dismisses it with Escape. Windows'
 native smoke sequence also opens Entropy and requires populated region rows.
 The optional DIE check compares seven PE/binary cases at 1e-12 tolerance.
+Qt 4.1 calls the whole-file region on `two.bin` and `unknown.bin` `Text content`.
+The comparison requires CDiE's `Data` label and verifies the entire byte range.
 
 Hash regressions run as `cdie.hash` and optional `cdie.hash_reference`.
 They compare CRC32/MD5/SHA1/SHA256 with Python zlib/hashlib for known vectors,

@@ -33,6 +33,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <xxfclib/data/xx_pd.h>
+#include <xxfclib/die_engine/die_engine.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -276,6 +277,14 @@ char *gui_backend_signature_source(const char *signature);
  * errors (free with gui_backend_free). Returns 0 when the file cannot be
  * scanned; *text then says why when it can. */
 int gui_backend_run_signature(const char *path, int type_id, const char *signature, const char *source, char **text);
+/* What a debugger needs to run that signature as gui_backend_run_signature
+ * does: the loaded database (do not modify; valid until the databases change),
+ * a borrowed copy of the options and the parser type. Returns 0 for a type
+ * that cannot be scanned. */
+int gui_backend_debug_target(int type_id, DBase **database, xx_scan_options *options, XFileType *file_type);
+/* The program of a signature that is compiled, written out again (its layout
+ * is not the author's); NULL for others. Free with gui_backend_free. */
+char *gui_backend_signature_decompiled(const char *signature);
 /* The bundled description of a detection name (info/html/<name>.html beside
  * the databases), as plain text; NULL when there is none. Free with
  * gui_backend_free. */

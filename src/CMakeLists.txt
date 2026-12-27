@@ -64,6 +64,11 @@ if(CDIE_BUILD_GUI)
             set(CMAKE_POLICY_DEFAULT_CMP0126 NEW)
             set(XXWIDGETS_BUILD_EXAMPLES OFF)
             set(XXWIDGETS_BUILD_TESTS OFF)
+            # The Signatures window's Debug button, on the engine built here.
+            if(TARGET xxfclib::die_engine)
+                set(XXWIDGETS_BUILD_SIGNATURE_DEBUGGER ON)
+                set(XXWIDGETS_BUILD_SIGNATURE_DEBUGGER_DIE_ENGINE ON)
+            endif()
             if(XXFCLIB_DIR)
                 set(XXWIDGETS_XXFCLIB_DIR "${XXFCLIB_DIR}")
             endif()
@@ -113,7 +118,8 @@ if(CDIE_BUILD_GUI)
     if(MSVC AND CDIE_NO_CRT AND NOT BUILD_SHARED_LIBS)
         # Every embedded widget object must match the hosted frontend's CRT.
         foreach(_widget_target cdie_settings xxwidgets xxwidgets_io xxwidgets_history xxwidgets_translation
-                xxwidgets_threads xxwidgets_codepages xxwidgets_scan_colors)
+                xxwidgets_threads xxwidgets_codepages xxwidgets_scan_colors
+                xxwidgets_signature_debugger xxwidgets_signature_debugger_die_engine)
             if(TARGET ${_widget_target})
                 set_property(TARGET ${_widget_target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
             endif()

@@ -4,6 +4,10 @@
 #include "gui_backend.h"
 #include "gui_error.h"
 #include <xxwidgets/die_engine/xxwidgets_die_signature_editor.h>
+#ifdef CDIE_HAVE_SIGNATURE_DEBUGGER
+#include <xxwidgets/die_engine/xxwidgets_die_signature_debug_die_engine.h>
+#include <xxwidgets/die_engine/xxwidgets_die_signature_debugger.h>
+#endif
 #include <xxwidgets/xxwidgets_process.h>
 #include <xxwidgets/xxwidgets_scan_directory.h>
 #include <xxfclib/rt/xx_rt.h>
@@ -346,6 +350,41 @@ static xxwidgets_status run_edited(const char *source, const char *path, char **
     return *result ? XXWIDGETS_OK : XXWIDGETS_OUT_OF_MEMORY;
 }
 
+#ifdef CDIE_HAVE_SIGNATURE_DEBUGGER
+static xxwidgets_status debug_source(const char *name, char **source, void *user)
+{
+    return xxwidgets_die_signature_debug_die_engine_source(user, name, source);
+}
+
+/* The signature editor's Debug: its text on the scanned file, step by step.
+ * Breakpoints and watches stay for the next time. */
+static xxwidgets_status debug_edited(xxwidgets_widget *owner, const char *source, const char *path, void *user)
+{
+    static xxwidgets_die_signature_debugger_state *state;
+    const run_target *target = user;
+    xxwidgets_die_signature_debug_die_config config = {0};
+    xxwidgets_die_signature_debug_die_engine *engine = NULL;
+    xx_scan_options options;
+    xxwidgets_status status;
+    char *decompiled;
+    if (!target->path) return xxwidgets_text_dialog(owner, CDIE_TR("Signature debugger"), CDIE_TR("Scan a file first: Debug runs the signature on it."));
+    if (!gui_backend_debug_target(target->type_id, &config.database, &options, &config.file_type)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!state) (void)xxwidgets_die_signature_debugger_state_create(&state);
+    config.input_path = target->path;
+    config.options = &options;
+    status = xxwidgets_die_signature_debug_die_engine_create(&config, &engine);
+    if (status != XXWIDGETS_OK) return status;
+    decompiled = gui_backend_signature_decompiled(path);
+    status = xxwidgets_die_signature_debugger_dialog(owner, CDIE_TR("Signature debugger"), xxwidgets_die_signature_debug_die_engine_session(engine),
+                                                     decompiled ? decompiled : source, path && path[0] ? path : "untitled.sg", debug_source, engine, state);
+    gui_backend_free(decompiled);
+    xxwidgets_die_signature_debug_die_engine_destroy(engine);
+    return status;
+}
+#else
+#define debug_edited NULL
+#endif
+
 /* Entry index of the Signatures window: its source, or a note where a
  * compiled database has none. */
 static xxwidgets_status load_signature(size_t index, char **source, const char **path, void *user)
@@ -378,7 +417,7 @@ static xxwidgets_status signatures_window(xxwidgets_widget *owner, const char *s
         }
         if (signature && path && !strcmp(path, signature)) selected = (size_t)i;
     }
-    status = xxwidgets_die_signatures_dialog(owner, CDIE_TR("Signatures"), names, (size_t)count, selected, load_signature, run_edited, &target);
+    status = xxwidgets_die_signatures_dialog_debug(owner, CDIE_TR("Signatures"), names, (size_t)count, selected, load_signature, run_edited, debug_edited, &target);
     free(names);
     return status;
 }
