@@ -52,8 +52,7 @@ enum setting_kind {
     SK_TEXT,           /* char array member */
     SK_LANGUAGE,       /* cdie/Lang; View/Lang only where both programs agree */
     SK_LAST_DIRECTORY, /* empty while saving the last directory is off */
-    SK_RECENT,         /* cdie's history; imports Detect It Easy's list while it has none (a
-                        * one-entry INI list is Qt's @Variant(...), which is not read) */
+    SK_RECENT,         /* import Detect It Easy's list until cdie has its own history */
     SK_ENGINE,         /* unavailable engines resolve to die; the stored value is kept */
     SK_FONT,           /* QFont::toString; index 0-3 font roles, 4 Hex, 5 Disasm */
     SK_COLOR,          /* "#rrggbb|#rrggbb"; group 0 scan, 2 disassembly */
@@ -618,14 +617,14 @@ static uint32_t *values_color(gui_options_values *values, const setting_spec *sp
 
 /* Detect It Easy's list is oldest first; cdie's history is newest first, one
  * %-escaped path per line, at most 16. */
-static char *recent_from_list(const xx_settings_value *value)
+static char *recent_from_list(const char *const *items, size_t count)
 {
     char *result = (char *)xx_rt_malloc(RECENT_CAPACITY);
-    size_t used = 0, kept = 0, i = value->data.list.count;
+    size_t used = 0, kept = 0, i = count;
     if (!result) return NULL;
     result[0] = 0;
     while (i-- > 0 && kept < 16) {
-        const char *item = value->data.list.items[i], *p;
+        const char *item = items[i], *p;
         size_t length = item ? strlen(item) : 0, needed = 1;
         if (!length || length >= GUI_PREFERENCE_PATH_MAX) continue;
         for (p = item; *p; ++p) needed += (*p == '%' || *p == '\n' || *p == '\r') ? 3 : 1;
@@ -642,6 +641,70 @@ static char *recent_from_list(const xx_settings_value *value)
         ++kept;
     }
     return result;
+}
+
+/* QSettings stores each @Variant stream byte as a Latin-1 character.
+ * The INI reader has already unescaped those characters into UTF-8. */
+static int variant_word(const unsigned char **p, const unsigned char *end)
+{
+    const unsigned char *cursor = *p;
+    int word = 0, i;
+    for (i = 0; i < 2; ++i) {
+        int byte;
+        if (cursor == end) return -1;
+        byte = *cursor++;
+        if (byte >= 0x80) {
+            if ((byte != 0xc2 && byte != 0xc3) || cursor == end || (*cursor & 0xc0) != 0x80) return -1;
+            byte = ((byte & 3) << 6) | (*cursor++ & 0x3f);
+        }
+        word = (word << 8) | byte;
+    }
+    *p = cursor;
+    return word;
+}
+
+/* Only the single-file form written by Detect It Easy: QDataStream
+ * QVariantList (9), count 1, QString (10), byte length, UTF-16BE. */
+static char *recent_from_variant(const char *data, size_t size)
+{
+    static const unsigned char utf8_lead[] = {0, 0, 0xc0, 0xe0, 0xf0};
+    static const char prefix[] = "@Variant(" "\0\0\0\t\0\0\0\1\0\0\0\n";
+    const unsigned char *p, *end;
+    char filename[GUI_PREFERENCE_PATH_MAX];
+    const char *item = filename;
+    size_t used = 0;
+    int length;
+
+    if (!data || size < sizeof(prefix) + 4 || data[size - 1] != ')' || memcmp(data, prefix, sizeof(prefix) - 1)) return NULL;
+    p = (const unsigned char *)data + sizeof(prefix) - 1;
+    end = (const unsigned char *)data + size - 1;
+    /* Any path that fits in filename has a zero high word in its byte length. */
+    if (variant_word(&p, end) != 0) return NULL;
+    length = variant_word(&p, end);
+    if (length < 0 || length % 2 || length / 2 >= GUI_PREFERENCE_PATH_MAX) return NULL;
+    while (length > 0) {
+        int ch = variant_word(&p, end);
+        size_t bytes, i;
+        length -= 2;
+        if (ch <= 0 || (ch >= 0xdc00 && ch <= 0xdfff)) return NULL;
+        if (ch >= 0xd800 && ch <= 0xdbff) {
+            int low = variant_word(&p, end);
+            if (length < 2 || low < 0xdc00 || low > 0xdfff) return NULL;
+            length -= 2;
+            ch = 0x10000 + ((ch - 0xd800) << 10) + (low - 0xdc00);
+        }
+        bytes = ch < 0x80 ? 1 : ch < 0x800 ? 2 : ch < 0x10000 ? 3 : 4;
+        if (bytes >= sizeof(filename) - used) return NULL;
+        for (i = bytes - 1; i; --i) {
+            filename[used + i] = (char)(0x80 | (ch & 0x3f));
+            ch >>= 6;
+        }
+        filename[used] = (char)(ch | utf8_lead[bytes]);
+        used += bytes;
+    }
+    if (p != end) return NULL;
+    filename[used] = 0;
+    return recent_from_list(&item, 1);
 }
 
 /* ------------------------------------------------------- database paths */
@@ -881,7 +944,10 @@ static char *stored_canonical(const xx_settings *store, const setting_spec *spec
             if (text) return size < spec->capacity ? text_copy(text, size) : NULL;
             if (legacy || value) return NULL;
             value = xx_settings_get(store, KEY_QT_RECENT);
-            return value && value->type == XX_SETTINGS_VALUE_STRING_LIST ? recent_from_list(value) : NULL;
+            if (!value) return NULL;
+            if (value->type == XX_SETTINGS_VALUE_STRING_LIST) return recent_from_list(value->data.list.items, value->data.list.count);
+            if (value->type == XX_SETTINGS_VALUE_STRING) return recent_from_variant(value->data.buffer.data, value->data.buffer.size);
+            return NULL;
         case SK_ENGINE: text = value_text(value, &size); return text ? text_dup("die") : NULL;
         case SK_FONT: {
             xxwidgets_font font;

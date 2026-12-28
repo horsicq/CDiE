@@ -853,6 +853,25 @@ checks three things:
 - A `.po` language goes only to `cdie/Lang`, and `System` reaches `View/Lang`
   too.
 
+To check portable recent-file import on Windows, keep test files
+`C:\files\a.zip` and `C:\files\é🧭.zip` on disk. Start with a fresh
+portable `die.ini` for each case. This single-entry example comes from Qt
+6.8.2 writing a `QVariantList` of paths.
+
+```ini
+[General]
+RecentFiles=@Variant(\0\0\0\t\0\0\0\x1\0\0\0\n\0\0\0 \0\x43\0:\0\\\0\x66\0i\0l\0\x65\0s\0\\\0\xe9\xd8>\xdd\xed\0.\0z\0i\0p)
+
+[File]
+SaveRecentFiles=true
+```
+
+Start CDiE without a file and press Ctrl+R. The list should contain just
+`C:\files\é🧭.zip`. Repeat after replacing the `RecentFiles` value with
+`@Invalid()` (empty list), then with `C:\\files\\a.zip, C:\\files\\é🧭.zip`
+(both files, `é🧭.zip` first). Finally, append a `[cdie]` section with
+`RecentFiles=` to the single-entry example. The list should stay empty.
+
 Buffer sizes take effect within the *Optimization* page's range (1 GiB, or
 64 MiB in a 32-bit build, at most): `Feature/ReadBufferSize` and
 `Feature/FileBufferSize` of 0, 2147483648, 4294967295, 4294967296,
