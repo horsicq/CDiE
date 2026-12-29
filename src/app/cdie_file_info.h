@@ -30,6 +30,10 @@ typedef struct cdie_file_info_visitor {
     int (*begin_structure)(const char *name, const xx_data_struct *item, void *user);
     int (*field)(const xx_data_struct_record *record, void *user);
     int (*end_structure)(void *user);
+    /* Optional whole-file fallback for a GUI without a native structure
+     * view. Called instead of the structure callbacks, never for a selector
+     * or inventory and never to recover from a parser or I/O error. */
+    int (*generic_file)(const char *path, int64_t size, void *user);
 } cdie_file_info_visitor;
 int cdie_file_info_visit(const char *path, const char *selector, int inventory, const cdie_file_info_visitor *visitor, void *user, xx_pd_struct *progress, char **error);
 

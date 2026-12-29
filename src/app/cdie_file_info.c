@@ -641,6 +641,12 @@ int cdie_file_info_visit_slice(const char *path, int slice, const char *selector
         found = fat = 1;
     }
     if (!found) {
+        if (!selector && !inventory && visitor->generic_file) {
+            if (xx_pd_is_stopped(progress)) goto finish;
+            if (!visitor->generic_file(path, size, user)) goto collect_failure;
+            ok = 1;
+            goto finish;
+        }
         message = "File information supports PE, ELF and Mach-O only";
         goto finish;
     }
@@ -766,7 +772,7 @@ static int format_end_structure(void *user)
 
 int cdie_file_info(const char *path, const char *selector, int inventory, cdie_output_format output, char **text, char **error)
 {
-    static const cdie_file_info_visitor visitor = {format_begin_file, format_begin_structure, format_field, format_end_structure};
+    static const cdie_file_info_visitor visitor = {format_begin_file, format_begin_structure, format_field, format_end_structure, NULL};
     info_writer writer;
     int ok;
     if (!text || !error) return 0;

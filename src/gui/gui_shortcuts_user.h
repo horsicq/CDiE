@@ -13,7 +13,8 @@
 xxwidgets_status gui_shortcuts_user_start(xx_settings *settings, int with_update, void (*changed)(void *user), void *user);
 void gui_shortcuts_user_stop(void);
 
-/* Binds the keys in use to window; events carry action_base + action. */
+/* Main-window bindings carry action_base + action. Hex and Table bindings
+ * apply only in the corresponding dialogs subsequently opened by window. */
 xxwidgets_status gui_shortcuts_user_install(xxwidgets_widget *window, int action_base);
 
 /* The primary key of an action, "" when unassigned. */

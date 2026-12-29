@@ -77,6 +77,10 @@ static void display_name(char *out, size_t capacity, const char *name)
 }
 int cdie_entropy_read(const char *path, xx_pd_struct *progress, cdie_entropy_data **out, char **error)
 {
+    return cdie_entropy_read_count(path, 0, progress, out, error);
+}
+int cdie_entropy_read_count(const char *path, size_t count, xx_pd_struct *progress, cdie_entropy_data **out, char **error)
+{
     xx_io_device *device = NULL;
     cdie_entropy_data *data = NULL;
     unsigned char *buffer = NULL;
@@ -93,6 +97,10 @@ int cdie_entropy_read(const char *path, xx_pd_struct *progress, cdie_entropy_dat
     if (!out || !error) return 0;
     *out = NULL;
     *error = NULL;
+    if (count > CDIE_ENTROPY_MAX_SAMPLES) {
+        message = "Count must be 1..1000";
+        goto finish;
+    }
     if (!path || !*path) {
         message = "Entropy requires a target";
         goto finish;
@@ -164,7 +172,8 @@ int cdie_entropy_read(const char *path, xx_pd_struct *progress, cdie_entropy_dat
         data->regions[0].size = data->size;
         xx_rt_snprintf(data->regions[0].name, sizeof(data->regions[0].name), "Data");
     }
-    data->sample_count = data->size / 512 > CDIE_ENTROPY_MAX_SAMPLES ? CDIE_ENTROPY_MAX_SAMPLES : (size_t)(data->size / 512);
+    if (count) data->sample_count = data->size < count ? (size_t)data->size : count;
+    else data->sample_count = data->size / 512 > CDIE_ENTROPY_AUTO_SAMPLES ? CDIE_ENTROPY_AUTO_SAMPLES : (size_t)(data->size / 512);
     if (size && !data->sample_count) data->sample_count = 1;
     /* Blocks cover the complete file, including the final remainder. Combine
      * their histograms for the total; no second whole-file read is needed. */

@@ -58,7 +58,8 @@ enum {
     GUI_FILE_TYPE_BMP,
     GUI_FILE_TYPE_GIF,
     GUI_FILE_TYPE_RIFF,
-    GUI_FILE_TYPE_UTF8
+    GUI_FILE_TYPE_UTF8,
+    GUI_FILE_TYPE_GZIP
 };
 
 /* Resolves db/db_custom next to the executable, then in the macOS bundle's
@@ -321,7 +322,7 @@ enum {
     GUI_FACTS_DOTNET = 1u << 4, /* a COM descriptor; .NET stays disabled until it has a viewer */
     GUI_FACTS_TLS = 1u << 5,
     GUI_FACTS_OVERLAY = 1u << 6,   /* PE and MSDOS: overlay_offset/overlay_size are valid */
-    GUI_FACTS_MANIFEST = 1u << 7,  /* PE: manifest holds the RT_MANIFEST text */
+    GUI_FACTS_MANIFEST = 1u << 7,  /* PE: RT_MANIFEST text. JAR: META-INF/MANIFEST.MF text. */
     GUI_FACTS_VERSION = 1u << 8,   /* PE: version holds the RT_VERSION strings */
     GUI_FACTS_SECTIONS = 1u << 9,  /* PE, ELF, Mach-O: sections is not zero */
     GUI_FACTS_PROGRAMS = 1u << 10, /* ELF */
@@ -336,10 +337,11 @@ typedef struct gui_backend_facts {
     int type_id;         /* the file_types() ID described: the preferred type when 0 was asked */
     char type_name[32];  /* its name, e.g. "PE64", "MSDOS", "Binary" */
     int page;            /* gui_backend_facts_page */
-    char main_label[64]; /* the page button: "PE", "ELF", "Mach-O", "MSDOS", "NE", "LE" or "LX",
-                          * "DEX", "Binary", or the archive format, e.g. "ZIP(2.0)"; "" for COM */
+    char main_label[256]; /* Page button, including the archive methods, e.g. "ZIP(2.0)[Deflate]". Empty for COM. */
     unsigned int flags;  /* GUI_FACTS_* */
     uint64_t file_size;
+    /* File Information metadata, independent of the localized button label. */
+    char extension[32], format_version[32], mime_type[64];
     /* Header values; Qt pads them to bits / 4 hex digits and shows them bold
      * when not zero. */
     uint64_t base_address, entry_point;
@@ -371,6 +373,8 @@ typedef struct gui_backend_facts {
  * facts zeroed. Release with gui_backend_facts_free, also after a failure. */
 int gui_backend_file_facts(const char *path, int type_id, gui_backend_facts *facts);
 void gui_backend_facts_free(gui_backend_facts *facts);
+/* Shared by the ZIP button and member inspector. NULL for an unknown method. */
+const char *gui_backend_zip_method(uint64_t method, uint64_t flags);
 
 /* Frees a string handed back by gui_backend_scan (uses the engine allocator,
  * which on the CRT-free build is not the Win32 heap the frontend uses). */

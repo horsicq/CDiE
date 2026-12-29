@@ -657,6 +657,19 @@ Native Windows/Cocoa smoke code checks populated shared Strings controls using
 a small synthetic record, avoiding extraction limits in the GUI executable itself.
 Native file-chooser interaction and desktop runtime validation require those hosts.
 
+To check **Advanced > Strings > Save** (#231), create a CRLF text file with
+three ASCII lines. Use `Alpha text`, `Target "quoted", string` and 131072 copies
+of `x` followed by ` target tail` on the last line. Search with ANSI enabled,
+Unicode disabled and minimum length five. Save the table, filter the String
+column by `target` (case insensitive), search again and save to another file.
+
+Read both files with a CSV parser that accepts fields over 128 KiB. Expect
+`#,Offset,Address,Region,Size,Info,String` and original row numbers 0, 1, 2
+then 1, 2. Compare the hexadecimal offsets and byte sizes, blank addresses,
+`Data` regions and `ASCII` labels with the table. Check the original quotes
+and comma and all 131084 characters of the last string, including the suffix
+beyond the preview. A filter with no matches should save only the header.
+
 Hex View regressions run as `cdie.hex_view` using the actual shared browser.
 Six methods cover empty/tiny files, Unicode paths, read-only open/unchanged
 input, missing files, cross-window selection export, fake-device short reads,

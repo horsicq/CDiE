@@ -16,7 +16,7 @@
 #include "app/cdie_translation.h"
 
 const gui_tool gui_tools[GUI_TOOL_COUNT] = {
-    {CDIE_N_("File Information"), CDIE_N_("Choose a PE, ELF or Mach-O file to inspect."), gui_file_information_show},
+    {CDIE_N_("File Information"), CDIE_N_("Choose a file"), gui_file_information_show},
     {CDIE_N_("Entropy"), CDIE_N_("Choose a file to calculate entropy."), gui_entropy_show},
     {CDIE_N_("Hash"), CDIE_N_("Choose a file to calculate hashes."), gui_hash_show},
     {CDIE_N_("Strings"), CDIE_N_("Choose a file to extract strings."), gui_strings_show},

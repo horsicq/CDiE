@@ -27,6 +27,42 @@ static xxwidgets_shortcut_command commands[COMMAND_MAX];
 static char standard[COMMAND_MAX][XXWIDGETS_SHORTCUT_TEXT_MAX];
 static int menu_key[COMMAND_MAX];
 static xxwidgets_shortcut_set set;
+
+/* A viewer shortcut belongs to the modal dialog, never the main window.
+ * Keep the existing Ctrl and Meta bindings as individually editable rows. */
+static const xxwidgets_shortcut_command hex_commands[] = {
+    {"HexGoToOffset", CDIE_N_("Hex / Go to / Offset"), "G", XXWIDGETS_VIEWER_HEX_OFFSET},
+    {"HexGoToOffsetCtrl", CDIE_N_("Hex / Go to / Offset (alternate 1)"), "Ctrl+G", XXWIDGETS_VIEWER_HEX_OFFSET},
+    {"HexGoToOffsetMeta", CDIE_N_("Hex / Go to / Offset (alternate 2)"), "Meta+G", XXWIDGETS_VIEWER_HEX_OFFSET},
+    {"HexGoToBeginning", CDIE_N_("Hex / Go to / Beginning"), "", XXWIDGETS_VIEWER_HEX_BEGIN},
+    {"HexGoToEnd", CDIE_N_("Hex / Go to / End"), "", XXWIDGETS_VIEWER_HEX_END},
+    {"HexGoToSelectionStart", CDIE_N_("Hex / Go to / Selection start"), "", XXWIDGETS_VIEWER_HEX_SELECTION_START},
+    {"HexGoToSelectionEnd", CDIE_N_("Hex / Go to / Selection end"), "", XXWIDGETS_VIEWER_HEX_SELECTION_END},
+    {"HexDumpToFile", CDIE_N_("Hex / Dump to file"), "Ctrl+D", XXWIDGETS_VIEWER_HEX_DUMP},
+    {"HexDumpToFileMeta", CDIE_N_("Hex / Dump to file (alternate)"), "Meta+D", XXWIDGETS_VIEWER_HEX_DUMP},
+    {"HexRefresh", CDIE_N_("Hex / Refresh"), "F5", XXWIDGETS_VIEWER_HEX_REFRESH},
+    {"HexPrevious", CDIE_N_("Hex / Previous"), "", XXWIDGETS_VIEWER_HEX_PREVIOUS},
+    {"HexNext", CDIE_N_("Hex / Next"), "", XXWIDGETS_VIEWER_HEX_NEXT},
+    {"HexSelectAll", CDIE_N_("Hex / Select / All"), "Ctrl+A", XXWIDGETS_VIEWER_HEX_SELECT_ALL},
+    {"HexSelectAllMeta", CDIE_N_("Hex / Select / All (alternate)"), "Meta+A", XXWIDGETS_VIEWER_HEX_SELECT_ALL},
+    {"HexSelectRow", CDIE_N_("Hex / Select / Row"), "", XXWIDGETS_VIEWER_HEX_SELECT_ROW},
+    {"HexClearSelection", CDIE_N_("Hex / Select / Clear"), "", XXWIDGETS_VIEWER_HEX_CLEAR},
+    {"HexCopy", CDIE_N_("Hex / Copy data"), "Ctrl+C", XXWIDGETS_VIEWER_HEX_COPY},
+    {"HexCopyMeta", CDIE_N_("Hex / Copy data (alternate)"), "Meta+C", XXWIDGETS_VIEWER_HEX_COPY},
+    {"HexCopyHex", CDIE_N_("Hex / Copy / Hex"), "", XXWIDGETS_VIEWER_HEX_COPY_HEX},
+    {"HexCopyText", CDIE_N_("Hex / Copy / Text"), "", XXWIDGETS_VIEWER_HEX_COPY_TEXT},
+    {"HexCopyArray", CDIE_N_("Hex / Copy / C array"), "", XXWIDGETS_VIEWER_HEX_COPY_ARRAY},
+    {"HexCopyOffset", CDIE_N_("Hex / Copy / Offset"), "", XXWIDGETS_VIEWER_HEX_COPY_OFFSET}};
+static const xxwidgets_shortcut_command table_commands[] = {
+    {"TableFocus", CDIE_N_("Table / Focus table"), "Ctrl+F", XXWIDGETS_VIEWER_TABLE_FOCUS},
+    {"TableFocusMeta", CDIE_N_("Table / Focus table (alternate)"), "Meta+F", XXWIDGETS_VIEWER_TABLE_FOCUS},
+    {"TableCopyRow", CDIE_N_("Table / Copy row"), "", XXWIDGETS_VIEWER_TABLE_COPY},
+    {"TableCopyVisible", CDIE_N_("Table / Copy visible"), "", XXWIDGETS_VIEWER_TABLE_COPY_VISIBLE}};
+
+#define HEX_COUNT (sizeof(hex_commands) / sizeof(*hex_commands))
+#define TABLE_COUNT (sizeof(table_commands) / sizeof(*table_commands))
+static xxwidgets_shortcut_set hex_set, table_set;
+
 static xx_settings *store;
 static xxwidgets_widget *bound_window;
 static int bound_base;
@@ -92,7 +128,15 @@ xxwidgets_status gui_shortcuts_user_start(xx_settings *settings, int with_update
         ++count;
     }
     status = xxwidgets_shortcut_set_load(&set, commands, count, settings, KEY_PREFIX);
+    if (status == XXWIDGETS_OK) status = xxwidgets_shortcut_set_load(&hex_set, hex_commands, HEX_COUNT, settings, KEY_PREFIX);
+    if (status == XXWIDGETS_OK) status = xxwidgets_shortcut_set_load(&table_set, table_commands, TABLE_COUNT, settings, KEY_PREFIX);
     if (status != XXWIDGETS_OK) return status;
+    /* Escape cannot be assigned by the editor. Also keep it reserved for
+     * closing a viewer when the settings file has been edited by hand. */
+    for (i = 0; i < hex_set.count; ++i)
+        if (same_key(hex_set.keys[i], "Esc")) hex_set.keys[i][0] = 0;
+    for (i = 0; i < table_set.count; ++i)
+        if (same_key(table_set.keys[i], "Esc")) table_set.keys[i][0] = 0;
     /* Older profiles disabled both keys by clearing the primary. Keep that
      * behavior until the user explicitly assigns an alternate. */
     for (i = 1; settings && i < count; ++i) {
@@ -110,6 +154,8 @@ xxwidgets_status gui_shortcuts_user_start(xx_settings *settings, int with_update
 void gui_shortcuts_user_stop(void)
 {
     memset(&set, 0, sizeof(set));
+    memset(&hex_set, 0, sizeof(hex_set));
+    memset(&table_set, 0, sizeof(table_set));
     store = NULL;
     bound_window = NULL;
     on_changed = NULL;
@@ -145,19 +191,42 @@ xxwidgets_status gui_shortcuts_user_install(xxwidgets_widget *window, int action
     }
     status = xxwidgets_window_set_shortcuts(window, bindings, count);
     if (status != XXWIDGETS_OK) return status;
+    xxwidgets_shortcut viewers[HEX_COUNT + TABLE_COUNT];
+    for (i = 0; i < hex_set.count; ++i) viewers[i] = (xxwidgets_shortcut){hex_set.keys[i], hex_commands[i].action};
+    for (i = 0; i < table_set.count; ++i) viewers[hex_set.count + i] = (xxwidgets_shortcut){table_set.keys[i], table_commands[i].action};
+    status = xxwidgets_window_set_viewer_shortcuts(window, viewers, hex_set.count + table_set.count);
+    if (status != XXWIDGETS_OK) return status;
     bound_window = window;
     bound_base = action_base;
     if (on_changed) on_changed(on_changed_user);
     return status;
 }
 
+static int editor_scope(size_t index)
+{
+    return index < set.count ? 0 : index < set.count + hex_set.count ? 1 : 2;
+}
+
+static int can_share(size_t first, size_t second)
+{
+    return editor_scope(first) != editor_scope(second);
+}
+
 xxwidgets_status gui_shortcuts_user_edit(xxwidgets_widget *owner)
 {
     int accepted = 0;
     xxwidgets_status status, bound = XXWIDGETS_OK;
+    xxwidgets_shortcut_edit edits[COMMAND_MAX + HEX_COUNT + TABLE_COUNT];
     if (!set.commands) return XXWIDGETS_INVALID_ARGUMENT;
-    status = xxwidgets_shortcut_set_edit(&set, owner, NULL, KEY_PREFIX, &accepted);
-    if (status == XXWIDGETS_OK && accepted && store) {
+    xxwidgets_shortcut_set_get_edits(&set, edits);
+    xxwidgets_shortcut_set_get_edits(&hex_set, edits + set.count);
+    xxwidgets_shortcut_set_get_edits(&table_set, edits + set.count + hex_set.count);
+    status = xxwidgets_shortcuts_editor_scoped(owner, edits, set.count + hex_set.count + table_set.count, &accepted, can_share);
+    if (status != XXWIDGETS_OK || !accepted) return status;
+    (void)xxwidgets_shortcut_set_set_edits(&set, edits);
+    (void)xxwidgets_shortcut_set_set_edits(&hex_set, edits + set.count);
+    (void)xxwidgets_shortcut_set_set_edits(&table_set, edits + set.count + hex_set.count);
+    if (store) {
         /* A missing alternate means disabled when the primary is empty.
          * Save even the standard alternate explicitly in that case, while
          * keeping the real defaults available to the editor's Reset. */
@@ -169,7 +238,9 @@ xxwidgets_status gui_shortcuts_user_edit(xxwidgets_widget *owner)
             if (alternate_without_primary(i)) defaults[i].sequence = "";
         saved.commands = defaults;
         status = xxwidgets_shortcut_set_save(&saved, store, KEY_PREFIX);
+        if (status == XXWIDGETS_OK) status = xxwidgets_shortcut_set_save(&hex_set, store, KEY_PREFIX);
+        if (status == XXWIDGETS_OK) status = xxwidgets_shortcut_set_save(&table_set, store, KEY_PREFIX);
     }
-    if (accepted && bound_window) bound = gui_shortcuts_user_install(bound_window, bound_base);
+    if (bound_window) bound = gui_shortcuts_user_install(bound_window, bound_base);
     return status != XXWIDGETS_OK ? status : bound;
 }

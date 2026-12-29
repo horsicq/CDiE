@@ -6,6 +6,7 @@
 #include "gui_options.h"
 #include "gui_tools.h"
 #include "gui_format_rows.h"
+#include "gui_zip.h"
 #include "gui_file_information.h"
 #include "gui_hex_view.h"
 #include "gui_disasm.h"
@@ -54,6 +55,7 @@ static int qt_file_type_order(int type_id)
         case XFT_PYC: return 43;
         case XFT_ARCHIVE: return 50;
         case XFT_ZIP: return 51;
+        case GUI_FILE_TYPE_GZIP: return 52;
         case XFT_RAR: return 63;
         case XFT_JAR: return 65;
         case XFT_APK: return 66;
@@ -319,6 +321,8 @@ xxwidgets_status gui_main_apply_file_facts(xxwidgets_die_main_panel *panel, cons
     for (i = 0; status == XXWIDGETS_OK && row && i < row->button_count; ++i) {
         xxwidgets_format_item item = format_button_item(row->buttons[i].id, facts.page);
         if (item == XXWIDGETS_FORMAT_ITEM_MAIN || item == XXWIDGETS_FORMAT_ITEM_COUNT || row->buttons[i].availability == GUI_FORMAT_HIDDEN) continue;
+        if (item == XXWIDGETS_FORMAT_ITEM_ARCHIVE_MANIFEST_MF && !(facts.flags & GUI_FACTS_MANIFEST)) continue;
+        if ((item == XXWIDGETS_FORMAT_ITEM_ARCHIVE_FILES || item == XXWIDGETS_FORMAT_ITEM_ARCHIVE_UNPACK) && facts.type_id != XFT_ZIP) continue;
         status = xxwidgets_format_panel_set_item_shown(format, item, 1);
         if (status == XXWIDGETS_OK) status = xxwidgets_format_panel_set_item_enabled(format, item, format_enabled(row->buttons[i].enabled, facts.flags));
     }
@@ -489,6 +493,7 @@ static void run_format_action(xxwidgets_widget *owner, const char *path, int typ
     gui_backend_facts facts;
     xxwidgets_status status = XXWIDGETS_OK;
     const char *selector;
+    const char *title = CDIE_N_("File Information");
     if (!path || !path[0] || !gui_backend_file_facts(path, type_id, &facts)) {
         report_error(owner, hooks, CDIE_TR("Cannot read the file."));
         return;
@@ -505,9 +510,27 @@ static void run_format_action(xxwidgets_widget *owner, const char *path, int typ
             if (facts.overlay_offset >= 0 && facts.overlay_size > 0)
                 status = gui_hex_view_show_at(owner, path, (uint64_t)facts.overlay_offset, (uint64_t)facts.overlay_size);
             break;
+        case XXWIDGETS_FORMAT_ITEM_ARCHIVE_FILES:
+            title = CDIE_N_("Files");
+            status = facts.type_id == XFT_ZIP ? gui_zip_files(owner, path) : XXWIDGETS_UNAVAILABLE;
+            break;
+        case XXWIDGETS_FORMAT_ITEM_ARCHIVE_UNPACK:
+            title = CDIE_N_("Unpack");
+            status = facts.type_id == XFT_ZIP ? gui_zip_unpack(owner, path) : XXWIDGETS_UNAVAILABLE;
+            break;
+        case XXWIDGETS_FORMAT_ITEM_ARCHIVE_MANIFEST_MF:
+            status = facts.type_id == XFT_JAR && facts.manifest
+                         ? xxwidgets_text_file_dialog(owner, CDIE_TR("MANIFEST.MF"), facts.manifest, "MANIFEST.MF")
+                         : XXWIDGETS_UNAVAILABLE;
+            break;
         case XXWIDGETS_FORMAT_ITEM_PE_MANIFEST: status = xxwidgets_text_dialog(owner, CDIE_TR("Manifest"), facts.manifest ? facts.manifest : ""); break;
         case XXWIDGETS_FORMAT_ITEM_PE_VERSION: status = xxwidgets_text_dialog(owner, CDIE_TR("Version"), facts.version ? facts.version : ""); break;
         case XXWIDGETS_FORMAT_ITEM_MAIN:
+            if (facts.type_id == XFT_ZIP) {
+                title = CDIE_N_("Binary");
+                status = gui_zip_details(owner, path, facts.main_label);
+                break;
+            }
             selector = format_selector(&facts, item);
             status = selector ? gui_file_information_show_at(owner, path, selector) : gui_hex_view_show(owner, path);
             break;
@@ -516,7 +539,7 @@ static void run_format_action(xxwidgets_widget *owner, const char *path, int typ
             if (selector) status = gui_file_information_show_at(owner, path, selector);
             break;
     }
-    report_status(owner, hooks, "File Information", status);
+    report_status(owner, hooks, title, status);
     gui_backend_facts_free(&facts);
 }
 

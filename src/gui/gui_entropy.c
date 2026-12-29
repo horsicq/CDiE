@@ -28,17 +28,25 @@ xxwidgets_status gui_entropy_set_data(xxwidgets_entropy *view, const cdie_entrop
     statistics(data, &s, regions, values, samples);
     return xxwidgets_entropy_set_statistics(view, &s);
 }
-static xxwidgets_status show_entropy(xxwidgets_widget *owner, const cdie_entropy_data *data)
+static xxwidgets_status load_entropy(xxwidgets_widget *owner, const char *path, size_t count, xxwidgets_entropy *view);
+
+static xxwidgets_status reload_entropy(xxwidgets_widget *owner, xxwidgets_entropy *view, size_t count, void *user)
+{
+    const char *path = *(const char **)user;
+    return load_entropy(owner, path, count, view);
+}
+static xxwidgets_status show_entropy(xxwidgets_widget *owner, const char *path, const cdie_entropy_data *data)
 {
     xxwidgets_entropy_statistics s;
     xxwidgets_entropy_region regions[CDIE_ENTROPY_MAX_REGIONS];
     double values[CDIE_ENTROPY_MAX_REGIONS];
     xxwidgets_entropy_sample samples[CDIE_ENTROPY_MAX_SAMPLES];
     statistics(data, &s, regions, values, samples);
-    return xxwidgets_entropy_dialog(owner, CDIE_TR("Entropy"), &s);
+    return xxwidgets_entropy_dialog_ex(owner, CDIE_TR("Entropy"), &s, reload_entropy, &path);
 }
 typedef struct entropy_job {
     const char *path;
+    size_t count;
     cdie_entropy_data *data;
     char *error;
     xx_mutex_t *lock;
@@ -59,7 +67,7 @@ static int entropy_worker(void *user)
 {
     entropy_job *job = user;
     xx_pd_observer previous = xx_pd_set_observer(&job->work, observe_entropy, job);
-    job->ok = cdie_entropy_read(job->path, &job->work, &job->data, &job->error);
+    job->ok = cdie_entropy_read_count(job->path, job->count, &job->work, &job->data, &job->error);
     xx_pd_set_observer(previous.progress, previous.callback, previous.user_data);
     xx_mutex_lock(job->lock);
     job->snapshot = job->work;
@@ -79,6 +87,10 @@ static xxwidgets_status entropy_progress(void *user, int stop_requested, xx_pd_s
 }
 xxwidgets_status gui_entropy_show(xxwidgets_widget *owner, const char *path)
 {
+    return load_entropy(owner, path, 0, NULL);
+}
+static xxwidgets_status load_entropy(xxwidgets_widget *owner, const char *path, size_t count, xxwidgets_entropy *view)
+{
     entropy_job job = {0};
     xx_pd_struct progress = xx_pd_init();
     xx_thread_t *thread;
@@ -86,6 +98,7 @@ xxwidgets_status gui_entropy_show(xxwidgets_widget *owner, const char *path)
     int joined;
     if (!owner || !path || !*path) return XXWIDGETS_INVALID_ARGUMENT;
     job.path = path;
+    job.count = count;
     job.work = xx_pd_init();
     job.snapshot = job.work;
     job.lock = xx_mutex_create();
@@ -104,7 +117,10 @@ xxwidgets_status gui_entropy_show(xxwidgets_widget *owner, const char *path)
     joined = xx_thread_join(thread, NULL);
     xx_mutex_destroy(job.lock);
     if (!joined) status = XXWIDGETS_PLATFORM_ERROR;
-    else if (status == XXWIDGETS_OK && job.ok) status = show_entropy(owner, job.data);
+    else if (status == XXWIDGETS_OK && view) {
+        if (progress.is_stop || job.work.is_stop) status = XXWIDGETS_UNAVAILABLE;
+        else status = job.ok ? gui_entropy_set_data(view, job.data) : XXWIDGETS_PLATFORM_ERROR;
+    } else if (status == XXWIDGETS_OK && job.ok) status = show_entropy(owner, path, job.data);
     else if (status == XXWIDGETS_OK && !job.work.is_stop)
         status = gui_error_show_file(owner, CDIE_TR("Entropy"), CDIE_N_("Cannot calculate the entropy of %s."), path, job.error);
     xx_rt_free(job.data);

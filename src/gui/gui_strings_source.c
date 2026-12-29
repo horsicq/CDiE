@@ -268,7 +268,7 @@ static xx_strings_scan_status decode_text(gui_strings_source *s, const string_me
     if (s->generated) return sink("AAAA", 4, user) ? XX_STRINGS_SCAN_OK : XX_STRINGS_SCAN_SINK;
     small = decode_small(s, m, sink, user);
     if (small) return small > 0 ? XX_STRINGS_SCAN_OK : XX_STRINGS_SCAN_SINK;
-    return xx_strings_decode_device_ex(s->input, m->encoding, m->offset, m->bytes, s->configured ? XX_STRINGS_DIE_ALPHABET : 0, pd, sink, user);
+    return xx_strings_decode_device_ex(s->input, m->encoding, m->offset, m->bytes, s->configured ? XX_STRINGS_DIE_ANSI : 0, pd, sink, user);
 }
 static xxwidgets_status source_read(void *user, uint64_t first, size_t capacity, xxwidgets_string_record *records, uint64_t *numbers, size_t *received)
 {
@@ -387,7 +387,7 @@ static xxwidgets_status build_index(gui_strings_source *s, xx_pd_struct *pd)
     if (s->configured) {
         options.minimum_length = s->model.options.minimum_length;
         options.encodings = (s->model.options.ansi ? XX_STRINGS_ASCII : 0) | (s->model.options.unicode ? XX_STRINGS_UTF16LE : 0);
-        options.flags |= XX_STRINGS_DIE_ALPHABET;
+        options.flags |= XX_STRINGS_DIE_ANSI;
     }
     scan = xx_strings_scan_device(s->input, &options, pd, add_metadata, build, &stats);
     if (scan != XX_STRINGS_SCAN_OK) {
@@ -754,9 +754,16 @@ finish:
     xx_rt_free(c);
     return status;
 }
+typedef struct csv_row {
+    uint64_t number;
+    string_meta meta;
+    xxwidgets_string_record record;
+    char region[512];
+} csv_row;
 typedef struct csv_output {
     xx_io_device *file;
     char buffer[65536];
+    csv_row page[XXWIDGETS_STRINGS_PAGE_SIZE];
     size_t used;
     uint64_t written;
     xx_pd_struct *progress;
@@ -808,9 +815,38 @@ static bool csv_text(const char *text, size_t bytes, void *user)
         }
     return csv_bytes(c, text + at, bytes - at) != 0;
 }
+/* The browser chooses 8 or 16 hex digits independently for each column
+ * on each page. Keep one page of metadata, never the decoded strings. */
+static int csv_page(csv_output *csv, gui_strings_source *s, uint64_t first, size_t count)
+{
+    int offsets = 8, addresses = 8, sizes = 8;
+    size_t i;
+    for (i = 0; i < count; ++i) {
+        csv_row *row = &csv->page[i];
+        if (!original_at(s, first + i, &row->number) || !metadata_at(s, row->number, &row->meta)) return 0;
+        row->record = widget_record(s, &row->meta, "", row->region);
+        if (row->record.offset > UINT32_MAX) offsets = 16;
+        if (row->record.has_address && row->record.address > UINT32_MAX) addresses = 16;
+        if (row->record.byte_size > UINT32_MAX) sizes = 16;
+    }
+    for (i = 0; i < count; ++i) {
+        csv_row *row = &csv->page[i];
+        const xxwidgets_string_record *r = &row->record;
+        char address[24] = "", prefix[96];
+        int n;
+        if (r->has_address) snprintf(address, sizeof(address), "%0*" PRIX64, addresses, r->address);
+        n = snprintf(prefix, sizeof(prefix), "%" PRIu64 ",%0*" PRIX64 ",%s,\"", row->number, offsets, r->offset, address);
+        if (n < 0 || (size_t)n >= sizeof(prefix) || !csv_bytes(csv, prefix, (size_t)n) || !csv_text(r->region, strlen(r->region), csv)) return 0;
+        n = snprintf(prefix, sizeof(prefix), "\",%0*" PRIX64 ",%s,\"", sizes, r->byte_size, r->encoding);
+        if (n < 0 || (size_t)n >= sizeof(prefix) || !csv_bytes(csv, prefix, (size_t)n)) return 0;
+        if (decode_text(s, &row->meta, csv->progress, csv_text, csv) != XX_STRINGS_SCAN_OK || !csv_bytes(csv, "\"\r\n", 3)) return 0;
+    }
+    return 1;
+}
 static xxwidgets_status source_save_ex(void *user, const char *path, xx_pd_struct *pd, xxwidgets_disk_write_reporter *reporter)
 {
     gui_strings_source *s = user;
+    static const char header[] = "#,Offset,Address,Region,Size,Info,String\r\n";
     csv_output *csv;
     uint64_t row;
     int level = -1;
@@ -860,22 +896,17 @@ static xxwidgets_status source_save_ex(void *user, const char *path, xx_pd_struc
         return XXWIDGETS_PLATFORM_ERROR;
     }
     level = xx_pd_enter_level(pd, s->model.count, "Saving strings CSV");
-    if (!csv_bytes(csv, "Offset,Bytes,Characters,Encoding,String\r\n", strlen("Offset,Bytes,Characters,Encoding,String\r\n"))) goto finish;
-    for (row = 0; row < s->model.count; ++row) {
-        string_meta m;
-        uint64_t original;
-        char prefix[160];
-        int n;
-        if (!(row & 511) && stopped(pd)) {
+    if (!csv_bytes(csv, header, sizeof(header) - 1)) goto finish;
+    for (row = 0; row < s->model.count;) {
+        uint64_t left = s->model.count - row;
+        size_t count = left < XXWIDGETS_STRINGS_PAGE_SIZE ? (size_t)left : XXWIDGETS_STRINGS_PAGE_SIZE;
+        if (stopped(pd)) {
             status = XXWIDGETS_UNAVAILABLE;
             goto finish;
         }
-        if (!original_at(s, row, &original) || !metadata_at(s, original, &m)) goto finish;
-        n = snprintf(prefix, sizeof(prefix), "0x%016" PRIX64 ",%" PRIu64 ",%" PRIu64 ",%s,\"", m.offset, m.bytes, m.characters,
-                     cdie_strings_encoding_name((cdie_strings_encoding)m.encoding));
-        if (n < 0 || (size_t)n >= sizeof(prefix) || !csv_bytes(csv, prefix, (size_t)n)) goto finish;
-        if (decode_text(s, &m, pd, csv_text, csv) != XX_STRINGS_SCAN_OK || !csv_bytes(csv, "\"\r\n", 3)) goto finish;
-        if (!(row & 511)) xx_pd_set_current(pd, level, row + 1);
+        if (!csv_page(csv, s, row, count)) goto finish;
+        row += count;
+        xx_pd_set_current(pd, level, row);
     }
     if (!csv_flush(csv)) goto finish;
     xx_pd_leave_level(pd, level);

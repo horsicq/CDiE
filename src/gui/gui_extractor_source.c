@@ -1,4 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700 /* realpath */
+#endif
 #include "gui_extractor_source.h"
 #include "../app/cdie_app.h"
 #include "../app/cdie_memory_map.h"
@@ -6,11 +9,13 @@
 #include <xxfclib/formats/xx_format.h>
 #include <xxfclib/rt/xx_rt.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <stdlib.h>
 #include <sys/stat.h>
 #endif
 
@@ -437,6 +442,120 @@ static int same_input(const char *source, const char *destination)
     return stat(source, &a) == 0 && stat(destination, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 #endif
 }
+/* Qt's patch reader resolves filenames against its own working directory.
+ * Use the same absolute directory for both the exports and their manifest. */
+static char *dump_directory(const char *destination)
+{
+#ifdef _WIN32
+    wchar_t *wide = xx_rt_utf8_to_utf16(destination), *full = NULL;
+    DWORD size = wide ? GetFullPathNameW(wide, 0, NULL, NULL) : 0;
+    char *result = NULL;
+    if (size && size <= 32768 && (full = xx_rt_malloc(size * sizeof(*full))) != NULL) {
+        DWORD n = GetFullPathNameW(wide, size, full, NULL);
+        if (n && n < size) result = xx_rt_utf16_to_utf8(full);
+    }
+    xx_rt_free(full);
+    xx_rt_free(wide);
+    return result;
+#else
+    char *full = realpath(destination, NULL);
+    char *result = full ? cdie_strdup(full) : NULL;
+    free(full);
+    return result;
+#endif
+}
+
+static const char *dump_separator(const char *directory)
+{
+    char last = directory[strlen(directory) - 1];
+#ifdef _WIN32
+    return last == '\\' || last == '/' ? "" : "\\";
+#else
+    return last == '/' ? "" : "/";
+#endif
+}
+
+typedef struct dump_manifest {
+    char *directory, *path, *temporary;
+    xx_io_device *file;
+} dump_manifest;
+
+static xxwidgets_status manifest_open(gui_extractor_source *s, dump_manifest *m, const char *destination)
+{
+    const char *name = strrchr(s->path, '/');
+    size_t n, stem;
+    unsigned attempt;
+    name = name ? name + 1 : s->path;
+#ifdef _WIN32
+    if (strrchr(name, '\\')) name = strrchr(name, '\\') + 1;
+    else if (name[0] && name[1] == ':') name += 2;
+#endif
+    stem = strcspn(name, "."); /* QFileInfo::baseName, before the first suffix. */
+    m->directory = dump_directory(destination);
+    if (!m->directory) return XXWIDGETS_PLATFORM_ERROR;
+    n = strlen(m->directory);
+    /* A POSIX working directory can contain arbitrary bytes. Do not write
+     * malformed UTF-8 or silently point the reader to a different file. */
+    for (size_t i = 0; i < n; ++i) {
+        if ((unsigned char)m->directory[i] >= 128) {
+            char token[4];
+            size_t bytes, used = safe_token((const unsigned char *)m->directory + i, n - i, token, &bytes);
+            if (used != bytes) return XXWIDGETS_INVALID_ARGUMENT;
+            i += used - 1;
+        }
+    }
+    if (stem > INT_MAX || n > SIZE_MAX - stem - 96) return XXWIDGETS_INVALID_ARGUMENT;
+    m->path = xx_rt_malloc(n + stem + 16);
+    m->temporary = xx_rt_malloc(n + 96);
+    if (!m->path || !m->temporary) return XXWIDGETS_OUT_OF_MEMORY;
+    snprintf(m->path, n + stem + 16, "%s%s%.*s.patch.json", m->directory, dump_separator(m->directory), (int)stem, name);
+    if (xx_io_file_exists_a(m->path)) {
+        error_text(s, "Dump-all manifest already exists");
+        return XXWIDGETS_PLATFORM_ERROR;
+    }
+    for (attempt = 0; attempt < 16 && !m->file; ++attempt) {
+        snprintf(m->temporary, n + 96, "%s%s.cdie-manifest-%llx-%u.tmp", m->directory, dump_separator(m->directory),
+                 (unsigned long long)xx_rt_clock_ms(), attempt);
+        m->file = xx_io_file_open(m->temporary, "wbx");
+    }
+    return m->file && write_all(m->file, "[", 1, NULL) ? XXWIDGETS_OK : XXWIDGETS_PLATFORM_ERROR;
+}
+
+/* Once an object was published, record it even if cancellation has just
+ * arrived. Finish the array of completed objects before returning the error. */
+static int manifest_record(xx_io_device *file, uint64_t row, const xx_extractor_record *record, const char *path)
+{
+    char header[128];
+    size_t start = 0, i;
+    int length = snprintf(header, sizeof(header), "%s\n  {\"offset\": %" PRIu64 ", \"size\": %" PRIu64 ", \"filename\": \"", row ? "," : "", record->offset, record->size);
+    if (length < 0 || (size_t)length >= sizeof(header) || !write_all(file, header, (size_t)length, NULL)) return 0;
+    for (i = 0; path[i]; ++i) {
+        unsigned char c = (unsigned char)path[i];
+        if (c == '"' || c == '\\' || c < 32) {
+            char escape[7];
+            snprintf(escape, sizeof(escape), "\\u%04x", (unsigned)c);
+            if (!write_all(file, path + start, i - start, NULL) || !write_all(file, escape, 6, NULL)) return 0;
+            start = i + 1;
+        }
+    }
+    return write_all(file, path + start, i - start, NULL) && write_all(file, "\"}", 2, NULL);
+}
+
+static int manifest_close(dump_manifest *m, int publish)
+{
+    int ok = 1;
+    if (m->file) {
+        if (publish) ok = write_all(m->file, "\n]\n", 3, NULL) && xx_io_file_flush(m->file);
+        if (xx_io_close(m->file) != 0) ok = 0;
+        if (publish && ok) ok = xx_io_file_replace_a(m->temporary, m->path, false);
+        if (!publish || !ok) (void)xx_io_file_remove_a(m->temporary);
+    }
+    xx_rt_free(m->temporary);
+    xx_rt_free(m->path);
+    xx_rt_free(m->directory);
+    return ok;
+}
+
 typedef struct dump_progress {
     xx_pd_observer previous;
     xxwidgets_disk_write_reporter *reporter;
@@ -462,7 +581,8 @@ static xxwidgets_status source_dump_ex(void *user, const char *destination, int 
 {
     gui_extractor_source *s = user;
     uint64_t row, total, total_bytes = 0, written_bytes = 0;
-    int level;
+    dump_manifest manifest = {0};
+    int level, manifest_ok = 1;
     xxwidgets_status status = XXWIDGETS_OK;
     error_text(s, "");
     if (!s || !destination || !*destination || (directory != 0 && directory != 1) || (!directory && (!indices || count != 1)) || (directory && (indices || count)))
@@ -473,7 +593,10 @@ static xxwidgets_status source_dump_ex(void *user, const char *destination, int 
         (void)xxwidgets_disk_write_set_bytes(reporter, 0, 0, 0);
         for (row = 0; row < total; ++row) {
             extractor_meta meta;
-            if (stopped(pd)) return XXWIDGETS_UNAVAILABLE;
+            if (stopped(pd)) {
+                error_text(s, "Extractor dump cancelled");
+                return XXWIDGETS_UNAVAILABLE;
+            }
             if (!metadata_at(s, directory ? row : indices[0], &meta) || meta.record.size > UINT64_MAX - total_bytes) {
                 error_text(s, "Cannot determine the complete dump size");
                 return XXWIDGETS_PLATFORM_ERROR;
@@ -485,6 +608,19 @@ static xxwidgets_status source_dump_ex(void *user, const char *destination, int 
     if (directory && !xx_io_create_dirs_a(destination, true)) {
         error_text(s, "Cannot open the Dump-all destination directory");
         return XXWIDGETS_PLATFORM_ERROR;
+    }
+    if (directory) {
+        if (stopped(pd)) {
+            error_text(s, "Extractor dump cancelled");
+            return XXWIDGETS_UNAVAILABLE;
+        }
+        status = manifest_open(s, &manifest, destination);
+        if (status != XXWIDGETS_OK) {
+            if (!*s->error) error_text(s, "Cannot create the Dump-all manifest");
+            manifest_close(&manifest, 0);
+            return status;
+        }
+        destination = manifest.directory;
     }
     level = xx_pd_enter_level(pd, total, "Dumping Extractor results");
     for (row = 0; row < total; ++row) {
@@ -529,7 +665,7 @@ static xxwidgets_status source_dump_ex(void *user, const char *destination, int 
                 status = XXWIDGETS_OUT_OF_MEMORY;
                 break;
             }
-            snprintf(path, n + strlen(full_name) + 2, "%s/%s", destination, full_name);
+            snprintf(path, n + strlen(full_name) + 2, "%s%s%s", destination, dump_separator(destination), full_name);
             target = path;
         }
         if (same_input(s->path, target)) {
@@ -551,6 +687,11 @@ static xxwidgets_status source_dump_ex(void *user, const char *destination, int 
             xx_rt_free(path);
             break;
         }
+        if (directory && !manifest_record(manifest.file, row, &record, target)) {
+            manifest_ok = 0;
+            xx_rt_free(path);
+            break;
+        }
         if (reporter) {
             written_bytes += record.size;
             (void)xxwidgets_disk_write_set_bytes(reporter, written_bytes, total_bytes, 1);
@@ -560,6 +701,15 @@ static xxwidgets_status source_dump_ex(void *user, const char *destination, int 
         xx_pd_set_current(pd, level, row + 1);
     }
     xx_pd_leave_level(pd, level);
+    if (directory) {
+        int publish;
+        if (status == XXWIDGETS_OK && stopped(pd)) status = XXWIDGETS_UNAVAILABLE;
+        publish = manifest_ok && (row != 0 || status == XXWIDGETS_OK);
+        if (!manifest_close(&manifest, publish) || !manifest_ok) {
+            error_text(s, "Cannot write or publish the Dump-all manifest");
+            status = XXWIDGETS_PLATFORM_ERROR;
+        }
+    }
     if (status == XXWIDGETS_UNAVAILABLE) xx_pd_stop(pd);
     if (status != XXWIDGETS_OK && !*s->error) error_text(s, status == XXWIDGETS_UNAVAILABLE ? "Extractor dump cancelled" : "Cannot dump Extractor results");
     return status;

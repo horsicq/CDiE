@@ -5,6 +5,7 @@
 #include "app/cdie_translation.h"
 #include "../app/cdie_file_info.h"
 #include <xxwidgets/xxwidgets_process.h>
+#include <xxfclib/buf/xx_buf.h>
 #include <xxfclib/strings/xx_string.h>
 #include <xxfclib/threads/xx_threads.h>
 #include <limits.h>
@@ -41,6 +42,24 @@ static int collect_file(const char *path, const char *type, int64_t size, void *
     data->size = size;
     return data->path && data->file_type;
 }
+/* Use the main panel's preferred type and the same ZIP version. A missing
+ * database does not prevent this header-only lookup. */
+static int collect_generic(const char *path, int64_t size, void *user)
+{
+    gui_file_information_data *data = user;
+    gui_backend_facts facts = {0};
+    int ok = 0;
+    if (size && (!gui_backend_file_facts(path, 0, &facts) || facts.file_size != (uint64_t)size)) goto done;
+    if (!collect_file(path, size ? facts.type_name : "Empty", size, data)) goto done;
+    data->mime_type = copy_text(data, !size ? "inode/x-empty" : facts.mime_type[0] ? facts.mime_type : "application/octet-stream");
+    data->extension = copy_text(data, facts.extension);
+    data->format_version = copy_text(data, facts.format_version);
+    ok = data->mime_type && data->extension && data->format_version;
+done:
+    gui_backend_facts_free(&facts);
+    return ok;
+}
+
 static int collect_structure(const char *name, const xx_data_struct *item, void *user)
 {
     gui_file_information_data *data = user;
@@ -154,6 +173,9 @@ void gui_file_information_free(gui_file_information_data *data)
     free(data->items);
     free(data->path);
     free(data->file_type);
+    free(data->mime_type);
+    free(data->extension);
+    free(data->format_version);
     free(data);
 }
 
@@ -164,7 +186,7 @@ int gui_file_information_read(const char *path, xx_pd_struct *progress, gui_file
 
 int gui_file_information_read_slice(const char *path, int slice, xx_pd_struct *progress, gui_file_information_data **out, char **error)
 {
-    static const cdie_file_info_visitor visitor = {collect_file, collect_structure, collect_field, end_structure};
+    static const cdie_file_info_visitor visitor = {collect_file, collect_structure, collect_field, end_structure, collect_generic};
     gui_file_information_data *data;
     if (!out || !error) return 0;
     *out = NULL;
@@ -223,6 +245,24 @@ static xxwidgets_status information_progress(void *user, int stop_requested, xx_
     xx_mutex_unlock(job->lock);
     return XXWIDGETS_OK;
 }
+/* Translate on the UI thread after the worker finishes. Metadata has no
+ * structure offsets, so present it as copyable text. */
+static xxwidgets_status show_summary(xxwidgets_widget *owner, const gui_file_information_data *data)
+{
+    xx_buf_t body;
+    xxwidgets_status status;
+    xx_buf_init(&body);
+    xx_buf_appendf(&body, "%s: %s\n", CDIE_TR("Path"), data->path);
+    xx_buf_appendf(&body, "%s: %lld %s\n", CDIE_TR("File size"), (long long)data->size, CDIE_TR("bytes"));
+    xx_buf_appendf(&body, "%s: %s\n", CDIE_TR("File type"), data->file_type);
+    xx_buf_appendf(&body, "%s: %s\n", CDIE_TR("Extension"), data->extension[0] ? data->extension : "-");
+    xx_buf_appendf(&body, "%s: %s\n", CDIE_TR("Version"), data->format_version[0] ? data->format_version : "-");
+    xx_buf_appendf(&body, "%s: %s", CDIE_TR("MIME"), data->mime_type);
+    status = xx_buf_ok(&body) ? xxwidgets_text_dialog(owner, CDIE_TR("File Information"), body.data) : XXWIDGETS_OUT_OF_MEMORY;
+    xx_buf_free(&body);
+    return status;
+}
+
 xxwidgets_status gui_file_information_show(xxwidgets_widget *owner, const char *path)
 {
     return gui_file_information_show_slice(owner, path, CDIE_FILE_INFO_SLICE_AUTO);
@@ -268,6 +308,7 @@ static xxwidgets_status show_information(xxwidgets_widget *owner, const char *pa
     joined = xx_thread_join(thread, NULL);
     xx_mutex_destroy(job.lock);
     if (!joined) status = XXWIDGETS_PLATFORM_ERROR;
+    else if (status == XXWIDGETS_OK && job.ok && job.data->mime_type) status = show_summary(owner, job.data);
     else if (status == XXWIDGETS_OK && job.ok)
         status = xxwidgets_file_information_dialog_at(owner, CDIE_TR("File Information"), job.data->path, job.data->file_type, job.data->size, job.data->items,
                                                       job.data->count, selector);

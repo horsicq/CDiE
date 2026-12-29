@@ -5,6 +5,8 @@
 
 typedef struct gui_file_information_data {
     char *path, *file_type;
+    /* Non-NULL MIME type selects the generic file summary. */
+    char *mime_type, *extension, *format_version;
     int64_t size;
     xxwidgets_data_struct_item *items;
     size_t count, capacity, bytes, field_capacity;
@@ -22,7 +24,7 @@ int gui_file_information_read_slice(const char *path, int slice, xx_pd_struct *p
 void gui_file_information_free(gui_file_information_data *data);
 
 /* UI thread, outside input dispatch. Loads with cancellable worker progress,
- * then displays the reusable xxwidgets modal browser. */
+ * then displays the structure browser or a generic file summary. */
 xxwidgets_status gui_file_information_show(xxwidgets_widget *owner, const char *path);
 xxwidgets_status gui_file_information_show_slice(xxwidgets_widget *owner, const char *path, int slice);
 /* As gui_file_information_show, opened at the first structure named selector

@@ -26,12 +26,10 @@ An unreadable or malformed catalog reports an error at startup. Missing, empty
 or fuzzy messages fall back to the original English. Languages are selected at
 startup; changing already-created labels requires restarting the GUI.
 
-`translations/de.po` is the German catalog. It includes shared xxwidgets
-messages and CDiE captions. Untranslated text remains English. `cdie.catalog`
-and `xxwidgets.catalog` load the German catalogs and check sample translations
-from the main window, Options and the signature editor. The template
-`translations/cdie.pot` combines source messages from CDiE and the configured
-xxwidgets source tree. Built frontend directories carry a `translations` folder
+The 23 bundled PO catalogs cover shared xxwidgets messages and CDiE
+captions. Coverage varies by language. The template `translations/cdie.pot`
+combines source messages from CDiE and the configured xxwidgets source tree.
+Built frontend directories carry a `translations` folder
 beside the executable; a macOS bundle carries it in `Contents/Resources`.
 Linux installation puts catalogs in `share/cdie/translations` under the install
 prefix (the FHS layout beside die in `lib/cdie`). Options > Appearance > Language
@@ -44,14 +42,24 @@ use an absolute path when launching from other directories.
 
 ## Editing catalogs
 
-No gettext runtime or system locale installation is needed. GNU gettext tools
-are optional maintenance tools:
+The ready-to-use PO files are checked in. Building and installing CDiE
+requires no gettext tools or Qt installation. To regenerate the catalogs
+from this repository, first refresh the template with GNU xgettext if any
+source captions changed, then run the Python 3 generator from `cdie_source`.
 
 ```sh
 cmake --build build --target cdie_update_translations
-msgmerge --update translations/de.po translations/cdie.pot
-msgfmt --check -o /dev/null translations/de.po
+python3 translations/update_catalogs.py
+python3 translations/update_catalogs.py --check
 ```
+
+The generator replaces the bundled catalogs. It matches finished, unambiguous
+captions from `../die_source/translations/die_*.ts` by exact English source
+text and fills gaps from `../_mylibs/XTranslation/dicts`. The latter also
+supplies the plural rules. Corrections belong in those source catalogs.
+Multiline text, format strings, plurals and unmatched captions fall back to
+English. For a separate custom translation, copy a PO file outside this
+directory and load it with **Choose translation**.
 
 New source captions use `CDIE_TR("English text")`. Static source text can be
 marked with `CDIE_N_` and translated when displayed. Captions returned by an
@@ -80,27 +88,22 @@ process-local UI binding.
 
 ## Verification
 
-Enable focused regressions without the full engine compatibility suite:
+Run these checks without a display or the engine compatibility suite.
 
 ```sh
 cmake -S . -B build -DCDIE_BUILD_GUI=ON -DCDIE_BUILD_TRANSLATION_TESTS=ON
-cmake --build build --target cdie_test_translation
-ctest --test-dir build -R '^cdie.translation$' --output-on-failure
+cmake --build build --target cdie_catalog_probe
+ctest --test-dir build -R '^cdie[.](bundled_catalogs|catalog_sources)$' --output-on-failure
 ```
 
-Linux GUI tests use a virtual display when `xvfb-run` is available. The regression
-checks command-line parsing, shared widget/application messages, failure
-preservation, environment precedence, format rejection and UTF-8 truncation.
+`cdie.bundled_catalogs` resolves every supported language code, loads its
+catalog with the native PO reader and checks that **Open file** is translated.
+The probe also accepts a path to an installed translations directory.
+`cdie.catalog_sources` compares the files with regenerated output when
+Python 3 and both translation source trees are available.
 
-`cdie.translations` (`tests/test_translations.py`, no gettext tools needed)
-checks the shipped catalogs on every platform: the template holds every
-translatable literal of `src/` and none that the sources no longer have (a
-renamed caption otherwise silently stays English), each catalog holds exactly
-the template's messages with a `Language` header naming its file, plural
-entries carry `nplurals` forms, and a translation keeps the shape of its
-original: the same printf conversions in the same order, the same trailing
-newline, surrounding spaces, trailing colon and ellipsis. With the GUI built,
-`gui_catalog_probe` also loads every catalog with the real reader. On macOS,
-`gui_cocoa_de` runs the whole Cocoa dialog smoke under `de.po`: the driver
-matches captions in English or their translation, so a translated caption the
-code still compares in English fails there.
+For a Windows install check, start with a clean portable profile and no
+language overrides. In **Options → Appearance → Language**, verify that
+System and English appear alongside the 23 catalogs. Select Deutsch,
+save and restart. **Options** should now read **Optionen** and the selection
+should still be Deutsch.

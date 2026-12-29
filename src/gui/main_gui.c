@@ -40,6 +40,7 @@
 #include <xxfclib/strings/xx_string.h>
 #include <xxwidgets/xxwidgets.h>
 #include <xxwidgets/xxwidgets_scan_panel.h>
+#include <xxwidgets/xxwidgets_codeview.h>
 #include <xxwidgets/xxwidgets_combobox.h>
 #include <xxwidgets/xxwidgets_scan_options.h>
 #include <xxwidgets/xxwidgets_font_options.h>
@@ -1833,6 +1834,30 @@ static BOOL CALLBACK smoke_strings_rows(HWND child, LPARAM data)
     return TRUE;
 }
 
+/* The report uses a custom control whose native caption is empty.
+ * Read the visible preview directly from the code view. */
+static int smoke_report_text(HWND window, const xxwidgets_widget *view, const char *expected)
+{
+    HWND child;
+    const char *shown;
+    if (!view || xxwidgets_widget_kind(view) != XXWIDGETS_CODEVIEW || xxwidgets_codeview_editable(view) || !xxwidgets_widget_is_visible(view)) return 0;
+    child = (HWND)xxwidgets_widget_native_handle(view);
+    if (!child || GetParent(child) != window || !IsWindowVisible(child)) return 0;
+    shown = xxwidgets_codeview_text(view);
+    if (!shown || !*shown) return 0;
+    if (!expected) return 1; /* Layout-only check. */
+    /* Code views normalize both CRLF and lone CR to LF. */
+    while (*expected) {
+        char c = *expected++;
+        if (c == '\r') {
+            if (*expected == '\n') ++expected;
+            c = '\n';
+        }
+        if (*shown++ != c) return 0;
+    }
+    return !*shown;
+}
+
 /* The read-only text of xxwidgets_text_dialog. */
 static BOOL CALLBACK smoke_text_view(HWND child, LPARAM data)
 {
@@ -2384,7 +2409,9 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
         /* Check editable bindings and the independent full-screen and tool rows. */
         if (!smoke_table_contains(window, L"Database folders (alternate)") || !smoke_table_contains(window, L"F3") ||
             !smoke_table_contains(window, L"Ctrl+Shift+D") || !smoke_table_contains(window, L"Full screen") || !smoke_table_contains(window, L"Ctrl+E") ||
-            !smoke_table_contains(window, L"Entropy") || !smoke_table_contains(window, L"Ctrl+Shift+N"))
+            !smoke_table_contains(window, L"Entropy") || !smoke_table_contains(window, L"Ctrl+Shift+N") ||
+            !smoke_table_contains(window, L"Hex / Go to / Offset") || !smoke_table_contains(window, L"Hex / Dump to file") ||
+            !smoke_table_contains(window, L"Table / Copy row") || !smoke_table_contains(window, L"Table / Copy visible"))
             smoke_fail_at(__LINE__, window, NULL);
         smoke_close(window);
     } else if (g_smokeAction == SMOKE_OPTIONS_ESCAPE || g_smokeAction == SMOKE_OPTIONS_CLOSE) {
@@ -2426,6 +2453,12 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
         smoke_click(window, L"Bold non-zero");
         smoke_click(window, g_smokeAction == SMOKE_HEX_OK ? L"OK" : L"Cancel");
     } else if (g_smokeAction == SMOKE_FILE_CANCEL || g_smokeAction == SMOKE_PAGE_CANCEL) {
+        if (g_smokePage && !lstrcmpW(g_smokePage, L"Online tools")) {
+            HWND edit = smoke_child(window, L"Edit", NULL, 1);
+            if (!edit || IsWindowEnabled(edit) || !smoke_label(window, L"VirusTotal API report widget is unavailable") ||
+                smoke_child(window, L"Button", L"Get API key", 1) || smoke_label(window, L"Get API key"))
+                smoke_fail_at(__LINE__, window, NULL);
+        }
         /* Opening and cancelling the integration page cannot register cdie. */
         smoke_click(window, L"Cancel");
     } else if (g_smokeAction == SMOKE_SCAN_MISSING_DB) {
@@ -2494,7 +2527,13 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
             return FALSE;
         }
         smoke_click(window, L"Cancel");
-    } else if (g_smokeAction == SMOKE_REPORT || g_smokeAction == SMOKE_LOG || g_smokeAction == SMOKE_INFO || g_smokeAction == SMOKE_UPDATE_FAILED) {
+    } else if (g_smokeAction == SMOKE_REPORT) {
+        const xxwidgets_widget *view = xxwidgets_scan_report_view(g_app);
+        if (!smoke_report_text(window, view, g_smokeExpectText) || !smoke_child(window, L"Button", L"Copy all", 1) ||
+            !smoke_child(window, L"Button", L"Save", 1) || !smoke_child(window, L"Button", L"Wrap long lines", 1))
+            smoke_fail_at(__LINE__, window, view ? (HWND)xxwidgets_widget_native_handle(view) : NULL);
+        smoke_close(window);
+    } else if (g_smokeAction == SMOKE_LOG || g_smokeAction == SMOKE_INFO || g_smokeAction == SMOKE_UPDATE_FAILED) {
         /* Text dialogs: the text, read-only, with Copy all (never pressed: the clipboard is the user's). */
         HWND text = NULL;
         EnumChildWindows(window, smoke_text_view, (LPARAM)&text);
@@ -2994,9 +3033,7 @@ static int smoke_write_elf(const WCHAR *path)
     return ok;
 }
 
-/* The scratch folder: the ELF fixture, the Scan directory target, and a
- * folder that exists for the database pickers. */
-static int smoke_scratch_create(void)
+static int smoke_scratch_directory(void)
 {
     WCHAR temporary[MAX_PATH];
     g_smokeFolder[0] = g_smokeElf[0] = 0;
@@ -3005,7 +3042,14 @@ static int smoke_scratch_create(void)
         g_smokeFolder[0] = 0;
         return 0;
     }
-    if (lstrlenW(g_smokeFolder) > MAX_PATH - 32) return 0;
+    return lstrlenW(g_smokeFolder) <= MAX_PATH - 32;
+}
+
+/* The scratch folder: the ELF fixture, the Scan directory target, and a
+ * folder that exists for the database pickers. */
+static int smoke_scratch_create(void)
+{
+    if (!smoke_scratch_directory()) return 0;
     wsprintfW(g_smokeElf, L"%s\\symbols.so", g_smokeFolder);
     return smoke_write_elf(g_smokeElf);
 }
@@ -3670,6 +3714,47 @@ static int smoke_shortcut_keys(void)
     return smoke_finish();
 }
 
+static int smoke_gzip_result(void)
+{
+    xxwidgets_tree_node row;
+    size_t i;
+    if (gui_main_file_types_scan_id(&g_fileTypes) != GUI_FILE_TYPE_GZIP) return 0;
+    for (i = 0; i < xxwidgets_treeview_count(g_results); ++i) {
+        if (xxwidgets_treeview_get_node(g_results, i, &row) != XXWIDGETS_OK) return 0;
+        if (strstr(row.text, "GZIP") && strstr(row.text, "deflate") && strstr(row.text, "unp.sz:96")) return 1;
+    }
+    return 0;
+}
+
+/* --smoke-gzip uses the default GUI settings and the bundled DEFLATE rule. */
+static int run_gzip_smoke(void)
+{
+    /* gzip.compress(b"0123456789abcdef" * 6, mtime=0) */
+    static const BYTE sample[] = {0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x33, 0x30, 0x34,
+                                  0x32, 0x36, 0x31, 0x35, 0x33, 0xb7, 0xb0, 0x4c, 0x4c, 0x4a, 0x4e, 0x49, 0x4d,
+                                  0x33, 0xa0, 0x32, 0x1f, 0x00, 0xd8, 0x1b, 0x69, 0x2d, 0x60, 0x00, 0x00, 0x00};
+    WCHAR path[MAX_PATH];
+    HANDLE file;
+    DWORD written;
+    int ok, action;
+    if (!smoke_scratch_directory() || xxwidgets_widget_set_visible(g_window, 1) != XXWIDGETS_OK) return smoke_failed(__LINE__);
+    wsprintfW(path, L"%s\\sample.gz", g_smokeFolder);
+    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return smoke_failed(__LINE__);
+    ok = WriteFile(file, sample, sizeof(sample), &written, NULL) && written == sizeof(sample);
+    CloseHandle(file);
+    if (!ok || !SetWindowTextW(native(g_path), path)) return smoke_failed(__LINE__);
+    do_open();
+    if (!smoke_gzip_result()) return smoke_failed(__LINE__);
+    /* Require F5 to populate the tree again, even if the scan is cached. */
+    if (gui_tree_clear(g_panel, 1) != XXWIDGETS_OK) return smoke_failed(__LINE__);
+    action = smoke_shortcut(VK_F5, 0, 0);
+    if (action != SHORTCUT_ACTION(GUI_SHORTCUT_SCAN)) return smoke_failed(__LINE__);
+    run_pending(action);
+    if (!smoke_gzip_result()) return smoke_failed(__LINE__);
+    return 0;
+}
+
 static int run_smoke_steps(void)
 {
     xxwidgets_scan_result row = {"Compiler", "Microsoft Visual C/C++", "19.29", "Smoke test"};
@@ -4237,14 +4322,14 @@ static int run_smoke_steps(void)
     return 0;
 }
 
-static int run_smoke(void)
+static int run_smoke(int gzip_only)
 {
-    int result = run_smoke_steps();
+    int result = gzip_only ? run_gzip_smoke() : run_smoke_steps();
     smoke_scratch_remove();
     return result;
 }
 
-enum startup_mode { STARTUP_NORMAL, STARTUP_SMOKE, STARTUP_VERSION };
+enum startup_mode { STARTUP_NORMAL, STARTUP_SMOKE, STARTUP_SMOKE_GZIP, STARTUP_VERSION };
 
 static enum startup_mode startup_mode_requested(void)
 {
@@ -4265,6 +4350,7 @@ static enum startup_mode startup_mode_requested(void)
             continue;
         }
         if (!lstrcmpW(args[i], L"--smoke-test")) mode = STARTUP_SMOKE;
+        if (!lstrcmpW(args[i], L"--smoke-gzip")) mode = STARTUP_SMOKE_GZIP;
     }
     LocalFree(args);
     return mode;
@@ -4501,7 +4587,7 @@ int gui_run(void)
     xxwidgets_rect bounds = {8, 4, 100, 27};
     xxwidgets_status status;
     enum startup_mode mode = startup_mode_requested();
-    int result = 0, smoke = mode == STARTUP_SMOKE;
+    int result = 0, smoke = mode == STARTUP_SMOKE || mode == STARTUP_SMOKE_GZIP;
     WCHAR title[160], ready[512];
     WCHAR *base;
     const char *startup_error = NULL;
@@ -4613,7 +4699,7 @@ int gui_run(void)
         }
     }
     if (smoke) {
-        result = run_smoke();
+        result = run_smoke(mode == STARTUP_SMOKE_GZIP);
         goto finish;
     }
     if (g_settingsSmoke) {

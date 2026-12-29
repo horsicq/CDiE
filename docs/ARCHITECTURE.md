@@ -27,32 +27,43 @@ dependency. Progress observation copies worker state
 under a mutex; observer stop requests are retained as sticky cancellation.
 Partial or cancelled models are discarded before any widgets are updated.
 
-The GUI passes the completed model to `xxwidgets_file_information_dialog`.
+For inputs without a native structure view, the GUI visitor requests the
+same format metadata that drives the main panel. A copyable summary shows
+path, byte size, file type, extension, version and MIME type. A zero-byte
+file gets an explicit empty-file summary. The console and named structure
+selectors retain their existing behavior.
+
+For structure views, the GUI passes the completed model to
+`xxwidgets_file_information_dialog`.
 The reusable form composes `xxwidgets_data_struct_view` and its field table,
 copies its input, handles navigation and resize events, and restores the owner
 on close. Parser operations stay in CDIE; xxwidgets remains engine-independent.
 CDIE builds with the matching xxwidgets source changes for this component.
 
 Entropy uses `app/cdie_entropy.c` for both console and GUI. It reads checked
-64 KiB chunks, builds 64-bit byte histograms and combines block histograms into
+chunks using the configured read buffer, builds 64-bit byte histograms and combines block histograms into
 the whole-file total. Native memory maps supply physical regions without using
-DataStructs. It retains at most 1024 regions, 100 samples and one 256-bin
-histogram; incomplete and cancelled results are discarded. Empty files are valid.
+DataStructs. It retains up to 1024 regions and one 256-bin histogram. Automatic
+sampling uses at most 100 blocks. Reload accepts 1 to 1000, capped at the file
+size in bytes. Empty files have zero samples. Cancelled or incomplete reads
+leave the displayed snapshot intact.
 `gui/gui_entropy.c` runs it on a cancellable worker, publishes mutex-protected
 progress snapshots and adapts the result to `xxwidgets_entropy_statistics`.
 `xxwidgets_entropy_set_statistics` validates/copies that snapshot and installs
-it transactionally. Its modal uses the existing entropy tables, graph and byte
-histogram, keeping all parser and file I/O outside xxwidgets.
+it transactionally. The modal saves the active table as CSV and the active
+diagram as SVG to new files. CDiE supplies the reload callback and reads
+the source again on a worker. Standalone snapshots without this callback
+can still be saved. See `check_entropy_exports.py` for the GUI regression check.
 
 Hash uses `app/cdie_hash.c` and the public CRC32, MD5, SHA1 and SHA256
-contexts from xxfclib. It fans each checked 64 KiB read into all four contexts
-and emits a result only after successful finalization; cancellation is sticky.
-The borrowed-device entry point makes short reads and failures independently
-testable. It never loads parsers, DataStructs, signature databases or file bytes
-into a GUI control. `gui/gui_hash.c` uses the same worker/progress snapshot
-pattern as Entropy and adapts results to generic `xxwidgets_hash_entry` rows.
-The shared hash browser uses ordinary tree, label and clipboard controls,
-validates and copies a bounded model, and offers a resizable modal.
+contexts from xxfclib. Each checked read updates all four contexts. Only a
+complete result is published. The GUI offers whole-file, custom and physical
+map ranges. For Reload, the worker opens a read-only subdevice and passes
+it to the same streaming reader used for whole files. The method selector
+chooses which results to display, copy and save. Save writes a new text
+file with the last calculated offset, size and displayed digests. Edited
+values only take effect on Reload. See `check_hash_range.py` for the
+comparison with a separate file containing the same bytes.
 
 Strings uses `app/cdie_strings.c`, independent of file parsers and databases.
 A checked 64 KiB stream feeds one byte/UTF-8 decoder and up to four UTF-16

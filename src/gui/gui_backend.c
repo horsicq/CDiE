@@ -49,6 +49,7 @@
 #include <xxfclib/formats/executable/dex/xx_dex.h>
 #include <xxfclib/formats/executable/amigahunk/xx_amigahunk.h>
 #include <xxfclib/formats/archive/zip/xx_zip.h>
+#include <xxfclib/formats/archive/gz/xx_gz.h>
 #include <xxfclib/formats/executable/jar/xx_jar.h>
 #include <xxfclib/formats/installer/apk/xx_apk.h>
 #include <xxfclib/formats/installer/ipa/xx_ipa.h>
@@ -58,6 +59,7 @@
 #undef fileType
 #include <xxfclib/fs/xx_fs.h>
 #include <xxfclib/io/xx_io.h>
+#include <xxfclib/memory/xx_memory.h>
 #include <xxfclib/strings/xx_string.h>
 #include <xxfclib/global/xx_global.h>
 #include <xxfclib/rt/xx_rt.h>
@@ -504,6 +506,7 @@ static const char *gui_extra_type_name(int type)
         case GUI_FILE_TYPE_TEXT: return "Text";
         case GUI_FILE_TYPE_UNICODE: return "Unicode";
         case GUI_FILE_TYPE_7ZIP: return "7-Zip";
+        case GUI_FILE_TYPE_GZIP: return "GZIP";
         case GUI_FILE_TYPE_BMP: return "BMP";
         case GUI_FILE_TYPE_GIF: return "GIF";
         case GUI_FILE_TYPE_RIFF: return "RIFF";
@@ -533,7 +536,7 @@ static void gui_collect_file_type(XFileType type, void *pUserData)
 }
 
 typedef struct gui_extra_types {
-    int text, unicode, utf8, seven_zip, rar, media;
+    int text, unicode, utf8, seven_zip, gzip, rar, media;
 } gui_extra_types;
 
 /* Only a valid multibyte sequence (including a BOM) distinguishes UTF8 from
@@ -572,8 +575,17 @@ static void gui_extra_file_types(const char *path, gui_extra_types *extra)
     xx_rt_memset(extra, 0, sizeof(*extra));
     if (!device) return;
     available = xx_io_read(device, buffer, sizeof(buffer));
+    /* The compact type set folds GZIP into Binary and Archive. Keep a
+     * distinct GUI choice so the Binary compression rules still run. */
+    if (available >= 2 && buffer[0] == 0x1f && buffer[1] == 0x8b) {
+        xx_gz gzip;
+        xx_gz_init(&gzip, device, 0);
+        extra->gzip = xx_gz_check_is_valid(&gzip.format, NULL);
+        xx_gz_destroy(&gzip);
+    }
     xx_io_close(device);
-    if (available <= 0) return;
+    /* A stored DEFLATE block can look like the UTF-16 text it carries. */
+    if (available <= 0 || extra->gzip) return;
     count = (size_t)available > sample ? sample : (size_t)available;
     if (count >= 6 && !xx_rt_memcmp(buffer, seven_zip_magic, sizeof(seven_zip_magic))) extra->seven_zip = 1;
     if (count >= 7 && !xx_rt_memcmp(buffer, rar_magic, sizeof(rar_magic)) && (buffer[6] == 0 || (count >= 8 && buffer[6] == 1 && buffer[7] == 0))) extra->rar = 1;
@@ -633,6 +645,7 @@ int gui_backend_file_types(const char *pUtf8Path, gui_backend_file_type_fn pType
         if (extra.text) pTypeFn(GUI_FILE_TYPE_TEXT, gui_extra_type_name(GUI_FILE_TYPE_TEXT), pUserData);
         if (extra.unicode) pTypeFn(GUI_FILE_TYPE_UNICODE, gui_extra_type_name(GUI_FILE_TYPE_UNICODE), pUserData);
         if (extra.seven_zip) pTypeFn(GUI_FILE_TYPE_7ZIP, gui_extra_type_name(GUI_FILE_TYPE_7ZIP), pUserData);
+        if (extra.gzip && !has_archive_type) pTypeFn(GUI_FILE_TYPE_GZIP, gui_extra_type_name(GUI_FILE_TYPE_GZIP), pUserData);
         if (extra.media) pTypeFn(extra.media, gui_extra_type_name(extra.media), pUserData);
         if (extra.utf8) pTypeFn(GUI_FILE_TYPE_UTF8, gui_extra_type_name(GUI_FILE_TYPE_UTF8), pUserData);
     }
@@ -1265,6 +1278,7 @@ static int facts_page(int type)
         case XFT_MACHOFAT:
         case XFT_RAR:
         case XFT_ISO9660:
+        case GUI_FILE_TYPE_GZIP:
         case XFT_ARCHIVE: return GUI_FACTS_PAGE_ARCHIVE;
         case XFT_DEX: return GUI_FACTS_PAGE_DEX;
         case XFT_MSDOS: return GUI_FACTS_PAGE_MSDOS;
@@ -1724,6 +1738,58 @@ static int facts_msdos(gui_backend_facts *facts, xx_io_device *device)
     return ok;
 }
 
+/* XZip::getCompressMethodString orders unique labels by HANDLE_METHOD.
+ * For Implode, two flag bits select the dictionary and tree counts. */
+static const struct {
+    unsigned int method, flags;
+    const char *name;
+} zip_methods[] = {
+    {0, 0, "Store"},           {8, 0, "Deflate"},       {9, 0, "Deflate64"},     {12, 0, "Bzip2"},        {14, 0, "LZMA"},
+    {95, 0, "XZ"},             {98, 0, "PPMD8"},        {6, 0, "Imploded 4K/2"}, {6, 4, "Imploded 4K/3"}, {6, 2, "Imploded 8K/2"},
+    {6, 6, "Imploded 8K/3"},   {1, 0, "Shrink"},        {2, 0, "Reduce 1"},      {3, 0, "Reduce 2"},      {4, 0, "Reduce 3"},
+    {5, 0, "Reduce 4"},        {99, 0, "ZIP AES"},      {93, 0, "Zstandard"},    {96, 0, "WinZip JPEG"},  {97, 0, "WavPack"}};
+
+#define ZIP_METHOD_COUNT (sizeof(zip_methods) / sizeof(zip_methods[0]))
+
+static size_t zip_method_index(uint64_t method, uint64_t flags)
+{
+    size_t i;
+    for (i = 0; i < ZIP_METHOD_COUNT; ++i)
+        if (zip_methods[i].method == method && (method != 6 || (flags & 6) == zip_methods[i].flags)) break;
+    return i;
+}
+
+const char *gui_backend_zip_method(uint64_t method, uint64_t flags)
+{
+    size_t i = zip_method_index(method, flags);
+    return i < ZIP_METHOD_COUNT ? zip_methods[i].name : NULL;
+}
+
+static void facts_zip_methods(gui_backend_facts *facts, Abstractformat *format)
+{
+    xx_archive_record_state *state = xx_format_create_archive_records_reading(format, NULL, NULL);
+    int seen[ZIP_METHOD_COUNT] = {0};
+    size_t i, start = xx_rt_strlen(facts->main_label), used = start;
+    if (!state) return;
+    /* Like Qt, sample only the first 20 records and ignore empty entries. */
+    for (i = 0; i < 20 && state->has_record; ++i) {
+        const xx_archive_record *record = xx_format_get_current_archive_record(format, state);
+        if (record && xx_archive_record_get_meta_u64(record, XX_META_ID_UNCOMPRESSED_SIZE, 0)) {
+            size_t index = zip_method_index(xx_archive_record_get_meta_u64(record, XX_META_ID_COMPRESSION_METHOD, UINT64_MAX),
+                                            xx_archive_record_get_meta_u64(record, XX_META_ID_FLAGS, 0));
+            if (index < ZIP_METHOD_COUNT) seen[index] = 1;
+        }
+        if (i == 19 || !xx_format_archive_record_move_to_next(format, state, NULL)) break;
+    }
+    xx_format_free_archive_records_reading(format, state);
+    for (i = 0; i < ZIP_METHOD_COUNT; ++i) {
+        const char *name = zip_methods[i].name;
+        if (!seen[i] || used + xx_rt_strlen(name) + 4 > sizeof(facts->main_label)) continue;
+        used += xx_rt_snprintf(facts->main_label + used, sizeof(facts->main_label) - used, "%s%s", used == start ? "[" : ", ", name);
+    }
+    if (used > start) copy_field(facts->main_label + used, sizeof(facts->main_label) - used, "]");
+}
+
 /* NE, LE/LX, DEX, archives and Amiga hunks: the reader's memory map; COM as
  * XCOM has it. A file the reader rejects keeps the defaults, not a failure. */
 static void facts_other(gui_backend_facts *facts, xx_io_device *device, int generic_archive)
@@ -1735,10 +1801,12 @@ static void facts_other(gui_backend_facts *facts, xx_io_device *device, int gene
         map = xx_format_get_memory_map(format, XX_MEMORY_MAP_MODE_UNKNOWN, NULL);
         if (map) facts_engine_row(facts, map->endian, map->arch, map->format_type);
         else facts_format_row(facts, format);
+        copy_field(facts->extension, sizeof(facts->extension), xx_format_get_extension(format));
+        copy_field(facts->format_version, sizeof(facts->format_version), xx_format_get_version(format));
+        copy_field(facts->mime_type, sizeof(facts->mime_type), xx_format_get_mime_type(format));
         if (facts->page == GUI_FACTS_PAGE_ARCHIVE) {
-            /* XBinary::getFileFormatString: "ZIP(2.0)". XZip::getVersion takes
-             * the first central record's version, then its minimum version,
-             * then the first local header's; the others name no version. */
+            /* XZip::getVersion takes the first central record's version,
+             * then its minimum version, then the first local header's. */
             unsigned int version = 0;
             if (facts->type_id == XFT_ZIP) {
                 const xx_zip *zip = (const xx_zip *)format;
@@ -1748,7 +1816,23 @@ static void facts_other(gui_backend_facts *facts, xx_io_device *device, int gene
                 }
                 if (!version) version = xx_io_get_u8(device, 4);
             }
-            if (version) xx_rt_snprintf(facts->main_label, sizeof(facts->main_label), "%s(%u.%u)", facts->type_name, version / 10, version % 10);
+            if (facts->type_id == XFT_JAR) {
+                /* Match the JAR reader's 16 MiB limit. The named ZIP read
+                 * checks the member size and CRC, and appends a final NUL.
+                 * Never offer a truncated text export for an embedded NUL. */
+                uint8_t *bytes = NULL;
+                size_t size = 0;
+                if (xx_zip_read_file(xx_jar_to_zip((xx_jar *)format), "META-INF/MANIFEST.MF", 16u * 1024u * 1024u, &bytes, &size, NULL)) {
+                    if (size && xx_rt_strlen((const char *)bytes) == size) facts->manifest = facts_strdup((const char *)bytes);
+                    if (facts->manifest) facts->flags |= GUI_FACTS_MANIFEST;
+                    xx_mem_free(bytes);
+                }
+            }
+            if (version) {
+                xx_rt_snprintf(facts->format_version, sizeof(facts->format_version), "%u.%u", version / 10, version % 10);
+                xx_rt_snprintf(facts->main_label, sizeof(facts->main_label), "%s(%s)", facts->type_name, facts->format_version);
+            }
+            if (facts->type_id == XFT_ZIP) facts_zip_methods(facts, format);
             /* An archive is data: no byte order (Qt says Unknown) and MODE_DATA. */
             facts->endianness[0] = 0;
             copy_field(facts->mode, sizeof(facts->mode), "Data");
@@ -1764,12 +1848,21 @@ static void facts_other(gui_backend_facts *facts, xx_io_device *device, int gene
         case XFT_BINARY: facts_qt_row(facts, "Unknown", "Unknown", "NOEXEC", "Unknown"); break;
         case GUI_FILE_TYPE_TEXT:
         case GUI_FILE_TYPE_UTF8:
-        case GUI_FILE_TYPE_UNICODE: facts_qt_row(facts, "Unknown", "Unknown", "", ""); break;
+        case GUI_FILE_TYPE_UNICODE:
+            copy_field(facts->extension, sizeof(facts->extension), "txt");
+            copy_field(facts->mime_type, sizeof(facts->mime_type), "text/plain");
+            facts_qt_row(facts, "Unknown", "Unknown", "", "");
+            break;
         case GUI_FILE_TYPE_7ZIP: facts_qt_row(facts, "LE", "Data", "", "Archive"); break;
+        case GUI_FILE_TYPE_GZIP:
+            copy_field(facts->extension, sizeof(facts->extension), "gz");
+            copy_field(facts->mime_type, sizeof(facts->mime_type), "application/gzip");
+            facts_qt_row(facts, "Unknown", "Data", "NOEXEC", "Archive");
+            break;
         case XFT_ARCHIVE: {
             /* Qt's Archive entry is XFormats::createClass(FT_ARCHIVE), a plain
              * XBinary: the Binary row. cdie's Archive entry also stands in for
-             * the archives it does not list by name (gzip, tar...), whose Qt
+             * the archives it does not list by name, such as tar, whose Qt
              * readers give the archive row; with a named archive type in the
              * list, Archive is only the generic entry. */
             if (generic_archive) facts_qt_row(facts, "Unknown", "Unknown", "NOEXEC", "Unknown");
@@ -1893,6 +1986,7 @@ int gui_backend_file_facts(const char *path, int type_id, gui_backend_facts *fac
             }
         if (type_id == XFT_BINARY) {
             if (extra.seven_zip) type_id = GUI_FILE_TYPE_7ZIP;
+            else if (extra.gzip) type_id = GUI_FILE_TYPE_GZIP;
             else if (extra.rar) type_id = XFT_RAR;
             else if (extra.media) type_id = extra.media;
             else if (extra.unicode) type_id = GUI_FILE_TYPE_UNICODE;

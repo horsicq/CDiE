@@ -272,7 +272,7 @@ static xxwidgets_status create(xxwidgets_widget *dialog, xxwidgets_rect bounds, 
                 s = choices(w, styles, 3);
             }
             if (s == XXWIDGETS_OK) s = xxwidgets_widget_set_value(w, v->appearance.color_scheme);
-            /* Windows and the terminal only have their own. */
+            /* Leave the selector disabled on system-only backends. */
             if (s == XXWIDGETS_OK && !xxwidgets_app_color_scheme_available(xxwidgets_widget_app(dialog))) s = xxwidgets_widget_set_enabled(w, 0);
             find_languages(p);
             if (s == XXWIDGETS_OK)
@@ -306,13 +306,8 @@ static xxwidgets_status create(xxwidgets_widget *dialog, xxwidgets_rect bounds, 
         case GUI_OPTIONS_ONLINE:
             TEXT(CDIE_N_("VirusTotal API key"), online.virustotal_api_key);
             if (s == XXWIDGETS_OK) s = xxwidgets_widget_set_enabled(p->fields[p->field_count - 1].control, 0);
-            if (s == XXWIDGETS_OK) s = control(p, XXWIDGETS_BUTTON, CDIE_N_("Get API key"), 23, p->row, 18, 1, &p->update);
-            p->row += 2;
             if (s == XXWIDGETS_OK)
                 s = control(p, XXWIDGETS_LABEL, CDIE_N_("The Qt VirusTotal API report widget is unavailable in this native build."), 0, p->row, bounds.width, 1, NULL);
-            p->row += 2;
-            if (s == XXWIDGETS_OK)
-                s = control(p, XXWIDGETS_LABEL, CDIE_N_("Get API key opens the VirusTotal page in the web browser."), 0, p->row, bounds.width, 1, &p->message);
             break;
         case GUI_OPTIONS_INFO:
             TEXT(CDIE_N_("Info database"), info.path);
@@ -438,10 +433,9 @@ static xxwidgets_status process(void *state)
         return page_message(p, s == XXWIDGETS_INVALID_ARGUMENT || s == XXWIDGETS_PLATFORM_ERROR ? CDIE_TR("The chosen font cannot be used; pick a size of 4..96 points.")
                                                                                                 : CDIE_TR("No font chooser is available; type the family and size."));
     }
-    if (pending == 2) {
+    if (pending == 2 && c->id == GUI_OPTIONS_INFO) {
         char url[GUI_PREFERENCE_URL_MAX];
-        if (c->id == GUI_OPTIONS_ONLINE) strcpy(url, "https://www.virustotal.com/gui/my-apikey");
-        else if (xxwidgets_widget_get_text(p->fields[1].control, url, sizeof(url), NULL) != XXWIDGETS_OK) return XXWIDGETS_OK;
+        if (xxwidgets_widget_get_text(p->fields[1].control, url, sizeof(url), NULL) != XXWIDGETS_OK) return XXWIDGETS_OK;
         return open_page(p, url);
     }
     if (pending == 1) {
