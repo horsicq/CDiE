@@ -272,8 +272,9 @@ int gui_tree_scan(xxwidgets_widget *owner, xxwidgets_scan_panel *panel, const ch
         static const char *const labels[MARK_COUNT] = {"S", "?"};
         xxwidgets_widget *tree = xxwidgets_scan_panel_control(panel, XXWIDGETS_SCAN_PANEL_RESULTS);
         char *copy = copy_text(path);
+        /* The new tree is visible even if installing its marks fails. */
+        gui_tree_reset();
         if (copy && xxwidgets_treeview_set_marks(tree, labels, MARK_COUNT, job.buffer.marks, job.buffer.count) == XXWIDGETS_OK) {
-            gui_tree_reset();
             g_marks.rows = job.buffer;
             memset(&job.buffer, 0, sizeof(job.buffer));
             g_marks.path = copy;
@@ -301,6 +302,15 @@ void gui_tree_reset(void)
     g_marks.path = g_marks.log = NULL;
     g_marks.tree = NULL;
     g_marks.pending = PENDING_NONE;
+}
+
+xxwidgets_status gui_tree_clear(xxwidgets_scan_panel *panel, int keep_file_info)
+{
+    xxwidgets_status status = keep_file_info ? xxwidgets_scan_panel_set_tree(panel, NULL, NULL, 0, 0, "") : xxwidgets_scan_panel_clear(panel);
+    if (status != XXWIDGETS_OK) return status;
+    gui_tree_reset();
+    if (keep_file_info) (void)xxwidgets_scan_panel_set_elapsed(panel, -1);
+    return XXWIDGETS_OK;
 }
 
 int gui_tree_event(xxwidgets_scan_panel *panel, const xxwidgets_event *event)

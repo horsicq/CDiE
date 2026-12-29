@@ -803,6 +803,51 @@ may be stripped. Changed Windows GUI, adapter, reader, browser/modal compile wit
 MinGW; native desktop runtime/clipboard and Cocoa compilation require those hosts.
 
 
+## File type selector for media and text
+
+Run this Python 3 script in an empty folder to create small fixtures.
+The PCM samples deliberately have a zero in every second byte.
+
+```python
+from pathlib import Path
+import struct
+import wave
+
+root = Path("file-types")
+root.mkdir(exist_ok=True)
+for version in (b"87a", b"89a"):
+    image = b"GIF" + version + bytes.fromhex("01000100800000 000000 ffffff 2c000000000100010000 0202440100 3b")
+    (root / ("pixel-" + version.decode() + ".gif")).write_bytes(image)
+bmp = struct.pack("<2sIHHI", b"BM", 70, 0, 0, 54)
+bmp += struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, 16, 0, 0, 0, 0)
+(root / "image.bmp").write_bytes(bmp + bytes(16))
+with wave.open(str(root / "audio.wav"), "wb") as stream:
+    stream.setparams((1, 2, 8000, 0, "NONE", ""))
+    stream.writeframes(b"A\x00" * 2000)
+(root / "japanese.txt").write_bytes("日本語".encode("utf-8"))
+(root / "ascii.txt").write_bytes(b"plain text")
+(root / "bom.txt").write_bytes(b"\xef\xbb\xbftext")
+(root / "split.txt").write_bytes(b"a" * 65535 + "日".encode("utf-8"))
+(root / "short.txt").write_bytes(b"a" * 65535 + b"\xe6")
+```
+
+Open each file in the Windows GUI and check the initial **File type** and
+the choices in the dropdown.
+
+| File | Initial selection | Choices in order |
+| --- | --- | --- |
+| Both `pixel-*.gif` files | GIF | Binary, GIF |
+| `image.bmp` | BMP | Binary, BMP |
+| `audio.wav` | RIFF | Binary, RIFF |
+| `japanese.txt`, `bom.txt`, `split.txt` | UTF8 | Binary, Text, UTF8 |
+| `ascii.txt`, `short.txt` | Text | Binary, Text |
+
+The final character in `split.txt` crosses the 65536-byte sample boundary.
+In `short.txt` the file ends before that character is complete.
+On `japanese.txt`, choose **Text**, rescan and verify that **Text** stays
+selected. Open a PNG as a control and verify that **PNG** is selected.
+Then reopen `japanese.txt` to check the default again.
+
 ## Dialog smoke tests
 
 Every dialog of the three GUIs is opened, checked and closed by a smoke run:
@@ -816,6 +861,24 @@ there. Unset
 `CDIE_TRANSLATION`: all matching is against English captions. On Windows,
 `CDIE_GUI_SMOKE_TRACE=1` prints each step and why a check was skipped;
 `CDIE_GTK_DRIVE_DUMP=1` prints every GTK dialog's widgets.
+
+To check the Shortcuts Editor on Windows or Linux, start with fresh settings.
+**Database folders** should show Ctrl+Shift+D and **Database folders
+(alternate)** should show F3. Assigning F3 to **About** should report the
+conflict. Clear the alternate, assign F3 to **About**, confirm and restart.
+F3 should open About and Ctrl+Shift+D should still open the Scan options.
+Reset all keys, clear only the primary shortcut and restart. F3 alone should
+now open the Scan options. Profiles saved by older versions with
+`DatabaseFolders=None` and no alternate should still have both keys disabled.
+
+On Windows, press Ctrl+E twice. The main window should fill the monitor
+without a title bar, then return to its previous size and position. In the
+Shortcuts Editor, **Full screen** should have Ctrl+E and **Entropy** should
+have Ctrl+Shift+N. Assign F11 to **Full screen**, then Ctrl+E to **Entropy**.
+Confirm and restart. F11 should now toggle full screen. Clear that binding
+while in full screen and confirm that the title bar returns. Reset the keys
+and check that both defaults are restored. An older profile with an explicit
+Ctrl+E binding should retain it, leaving **Full screen** available to assign.
 
 The Windows run checks focus only while die.exe holds the foreground. If
 another program takes it during a step, the checks are skipped; if the
@@ -866,11 +929,17 @@ RecentFiles=@Variant(\0\0\0\t\0\0\0\x1\0\0\0\n\0\0\0 \0\x43\0:\0\\\0\x66\0i\0l\0
 SaveRecentFiles=true
 ```
 
-Start CDiE without a file and press Ctrl+R. The list should contain just
-`C:\files\é🧭.zip`. Repeat after replacing the `RecentFiles` value with
-`@Invalid()` (empty list), then with `C:\\files\\a.zip, C:\\files\\é🧭.zip`
-(both files, `é🧭.zip` first). Finally, append a `[cdie]` section with
-`RecentFiles=` to the single-entry example. The list should stay empty.
+Start CDiE without a file and press Ctrl+R. The list should contain
+`C:\files\é🧭.zip` followed by **Clear**. Select **Clear** and cancel.
+Both rows should still appear. Select **Clear** again and confirm with OK.
+No file should open. Ctrl+R should show an empty list, including after a
+restart. Check that Save history remains enabled and opening `C:\files\a.zip`
+adds just that file to the history.
+
+Repeat with `RecentFiles=@Invalid()` (empty list, no Clear), then with
+`RecentFiles=C:\\files\\a.zip, C:\\files\\é🧭.zip` (both files, `é🧭.zip`
+first, Clear last). Appending a `[cdie]` section with `RecentFiles=`
+to the single-entry example should also keep the list empty.
 
 Buffer sizes take effect within the *Optimization* page's range (1 GiB, or
 64 MiB in a 32-bit build, at most): `Feature/ReadBufferSize` and

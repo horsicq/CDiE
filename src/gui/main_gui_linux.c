@@ -178,7 +178,7 @@ static void unload(tui_app *ui)
     ui->loaded = NULL;
     gui_main_file_types_clear(&ui->types);
     (void)xxwidgets_file_header_clear(ui->header);
-    (void)xxwidgets_scan_panel_clear(ui->panel);
+    (void)gui_tree_clear(ui->panel, 0);
     (void)xxwidgets_die_main_panel_set_loaded(ui->main_panel, 0);
 }
 
@@ -218,6 +218,7 @@ static int open_file(tui_app *ui, const char *path, int scan_after)
     gui_main_file_types_free_records(records, ui->types.count);
     if (status == XXWIDGETS_OK) status = gui_main_apply_file_facts(ui->main_panel, path, gui_main_file_types_scan_id(&ui->types));
     if (status == XXWIDGETS_OK) status = xxwidgets_file_name_bar_set_loaded_path(ui->bar, path);
+    if (status == XXWIDGETS_OK && !same) status = gui_tree_clear(ui->panel, 1);
     if (status != XXWIDGETS_OK) {
         free(copy);
         unload(ui);
@@ -226,10 +227,6 @@ static int open_file(tui_app *ui, const char *path, int scan_after)
     }
     free(ui->loaded);
     ui->loaded = copy;
-    if (!same) {
-        (void)xxwidgets_scan_panel_clear(ui->panel);
-        gui_tree_reset();
-    }
     (void)xxwidgets_die_main_panel_set_loaded(ui->main_panel, 1);
     gui_frontend_remember_file(path);
     if (scan_after) (void)scan(ui, 0, 0);
@@ -256,7 +253,7 @@ static int scan(tui_app *ui, int type_id, int smoke)
         show_message(ui, CDIE_TR("No signatures loaded. Choose the main folder in Options > Scan (F3)."));
         goto cleanup;
     }
-    if (xxwidgets_scan_panel_clear(ui->panel) != XXWIDGETS_OK) {
+    if (gui_tree_clear(ui->panel, 0) != XXWIDGETS_OK) {
         show_message(ui, CDIE_TR("Cannot clear the previous scan results."));
         goto cleanup;
     }
@@ -494,8 +491,7 @@ static int reload_tags(tui_app *ui)
     char *tags = gui_backend_used_tags();
     xxwidgets_status status;
     /* The old results came from the old database. */
-    status = xxwidgets_scan_panel_clear(ui->panel);
-    gui_tree_reset();
+    status = gui_tree_clear(ui->panel, 0);
     if (status == XXWIDGETS_OK) status = tags ? xxwidgets_scan_panel_set_available_tags(ui->panel, tags) : XXWIDGETS_OUT_OF_MEMORY;
     if (status == XXWIDGETS_OK) status = gui_main_restore_tag_filters(ui->panel);
     gui_backend_free(tags);

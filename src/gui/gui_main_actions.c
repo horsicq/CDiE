@@ -67,7 +67,11 @@ static int qt_file_type_order(int type_id)
         case XFT_PDF: return 486;
         case XFT_PNG: return 493;
         case XFT_JPEG: return 496;
+        case GUI_FILE_TYPE_BMP: return 497;
+        case GUI_FILE_TYPE_GIF: return 498;
+        case GUI_FILE_TYPE_RIFF: return 513;
         case GUI_FILE_TYPE_TEXT: return 514;
+        case GUI_FILE_TYPE_UTF8: return 515;
         case GUI_FILE_TYPE_UNICODE: return 516;
         default: return 1000 + type_id;
     }

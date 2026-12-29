@@ -10,8 +10,8 @@ typedef struct gui_shortcut_row {
 } gui_shortcut_row;
 
 /* DIE_LOOK.md 2.4. The tools keep their keys in both views; on macOS the
- * File menu binds them ('@': shown in the dialog, not bound again). Qt's Ctrl+E full screen is left out: Ctrl+E is
- * Entropy here. Tool names are gui_tools' titles, in gui_tool_id order. */
+ * File menu binds them ('@': shown in the dialog, not bound again).
+ * Tool names are gui_tools' titles, in gui_tool_id order. */
 static const gui_shortcut_row rows[] = {
     {GUI_SHORTCUT_OPEN, CDIE_N_("Open file"), {"Ctrl+O", "Ctrl+O", "Cmd+O"}},
     {GUI_SHORTCUT_EXIT, CDIE_N_("Exit"), {"Alt+X", "Alt+X;Ctrl+Q", "@Cmd+Q"}},
@@ -24,7 +24,7 @@ static const gui_shortcut_row rows[] = {
     {GUI_SHORTCUT_FONTS, CDIE_N_("Fonts"), {"F4", "F4", ""}},
     {GUI_SHORTCUT_UPDATE, CDIE_N_("Update database"), {"Ctrl+U", "Ctrl+U", "Cmd+U"}},
     {GUI_SHORTCUT_TOOL_FIRST + 0, CDIE_N_("File Information"), {"Ctrl+I", "Ctrl+I", "@Cmd+I"}},
-    {GUI_SHORTCUT_TOOL_FIRST + 1, CDIE_N_("Entropy"), {"Ctrl+E", "Ctrl+E", "@Cmd+E"}},
+    {GUI_SHORTCUT_TOOL_FIRST + 1, CDIE_N_("Entropy"), {"Ctrl+Shift+N", "Ctrl+E", "@Cmd+E"}},
     {GUI_SHORTCUT_TOOL_FIRST + 2, CDIE_N_("Hash"), {"Ctrl+H", "Ctrl+H", "@Cmd+Shift+H"}},
     {GUI_SHORTCUT_TOOL_FIRST + 3, CDIE_N_("Strings"), {"Ctrl+Shift+S", "Ctrl+Shift+S", "@Cmd+Shift+S"}},
     {GUI_SHORTCUT_TOOL_FIRST + 4, CDIE_N_("Hex View"), {"Ctrl+Shift+X", "Ctrl+Shift+X", "@Cmd+Shift+X"}},
@@ -35,6 +35,7 @@ static const gui_shortcut_row rows[] = {
     {GUI_SHORTCUT_TOOL_FIRST + 9, CDIE_N_("Resources"), {"Ctrl+Shift+U", "Ctrl+Shift+U", "@Cmd+Shift+U"}},
     {GUI_SHORTCUT_TOOL_FIRST + 10, CDIE_N_("Symbols"), {"Ctrl+Shift+Y", "Ctrl+Shift+Y", "@Cmd+Shift+Y"}},
     {GUI_SHORTCUT_TOOL_FIRST + 11, CDIE_N_("Extractor"), {"Ctrl+Shift+T", "Ctrl+Shift+T", "@Cmd+Shift+T"}},
+    {GUI_SHORTCUT_FULLSCREEN, CDIE_N_("Full screen"), {"Ctrl+E", "", ""}},
 };
 
 #define ROW_COUNT (sizeof(rows) / sizeof(rows[0]))
@@ -64,6 +65,13 @@ const char *gui_shortcuts_name(gui_shortcut_action action)
     return row ? row->name : NULL;
 }
 
+int gui_shortcuts_available(gui_shortcut_action action, gui_shortcut_platform platform, int with_update)
+{
+    if (action == GUI_SHORTCUT_UPDATE) return with_update;
+    if (action == GUI_SHORTCUT_FULLSCREEN) return platform == GUI_SHORTCUTS_WINDOWS;
+    return action > GUI_SHORTCUT_NONE && action < GUI_SHORTCUT_COUNT;
+}
+
 const char *gui_shortcuts_keys(gui_shortcut_action action, gui_shortcut_platform platform)
 {
     const gui_shortcut_row *row = row_of(action);
@@ -90,7 +98,7 @@ size_t gui_shortcuts_bindings(gui_shortcut_platform platform, int action_base, i
     if (!out || !storage || !storage_size || (int)platform < 0 || platform >= GUI_SHORTCUTS_PLATFORM_COUNT) return 0;
     for (i = 0; i < ROW_COUNT; ++i) {
         const char *key = rows[i].keys[platform];
-        if (rows[i].action == GUI_SHORTCUT_UPDATE && !with_update) continue;
+        if (!gui_shortcuts_available(rows[i].action, platform, with_update)) continue;
         while (*key) {
             const char *end = strchr(key, ';');
             size_t length = end ? (size_t)(end - key) : strlen(key);
@@ -125,7 +133,7 @@ size_t gui_shortcuts_dialog_entries(gui_shortcut_platform platform, int with_upd
         const char *key = rows[i].keys[platform];
         char *shown = storage + used;
         size_t pieces = 0;
-        if (rows[i].action == GUI_SHORTCUT_UPDATE && !with_update) continue;
+        if (!gui_shortcuts_available(rows[i].action, platform, with_update)) continue;
         if (count >= capacity) return 0;
         /* "Ctrl+Shift+D;F3" is shown as "Ctrl+Shift+D, F3"; '@' marks a
          * menu key, shown like the others. */

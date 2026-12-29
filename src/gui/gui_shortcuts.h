@@ -24,6 +24,7 @@ typedef enum gui_shortcut_action {
     GUI_SHORTCUT_UPDATE,         /* bound only when gui_update_supported() */
     GUI_SHORTCUT_TOOL_FIRST,     /* + gui_tool_id: File Information ... Extractor */
     GUI_SHORTCUT_TOOL_LAST = GUI_SHORTCUT_TOOL_FIRST + 11,
+    GUI_SHORTCUT_FULLSCREEN, /* Win32 main window only */
     GUI_SHORTCUT_COUNT
 } gui_shortcut_action;
 
@@ -39,6 +40,9 @@ gui_shortcut_platform gui_shortcuts_platform(void);
 
 /* Untranslated (CDIE_N_) name of an action; NULL for NONE or out of range. */
 const char *gui_shortcuts_name(gui_shortcut_action action);
+
+/* An unavailable command must stay out of both bindings and editors. */
+int gui_shortcuts_available(gui_shortcut_action action, gui_shortcut_platform platform, int with_update);
 
 /* The keys of an action on a platform, separated by ';' ("" for none). A key
  * that starts with '@' belongs to the macOS menu bar: the dialog shows it,

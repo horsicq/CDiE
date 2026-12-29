@@ -54,7 +54,11 @@ enum {
 enum {
     GUI_FILE_TYPE_TEXT = 1001,
     GUI_FILE_TYPE_UNICODE,
-    GUI_FILE_TYPE_7ZIP
+    GUI_FILE_TYPE_7ZIP,
+    GUI_FILE_TYPE_BMP,
+    GUI_FILE_TYPE_GIF,
+    GUI_FILE_TYPE_RIFF,
+    GUI_FILE_TYPE_UTF8
 };
 
 /* Resolves db/db_custom next to the executable, then in the macOS bundle's

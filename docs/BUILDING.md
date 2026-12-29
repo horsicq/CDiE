@@ -147,46 +147,29 @@ registered as the `gui_cocoa` CTest test when a database is available.
 ```bat
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
 cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -S cdie_source -B cdie_build
-ninja -C cdie_build
+cmake --build cdie_build
+cdie_build\src\console\diec.exe --help
 ```
 
-### The CRT-free Windows build
+### Windows runtime options
 
-On native x64 and ARM64 MSVC the executable links **no C runtime at all**:
-the option `CDIE_NO_CRT` defaults to `ON`, the entry point becomes
-`x_entry_point` instead of `mainCRTStartup`, and the only import is
-`KERNEL32.dll`.
+Fresh MSVC builds use the hosted C runtime on all architectures, including
+x64 and ARM64. The console and its engine archive need runtime functions
+such as `malloc` and `log`. The default `CDIE_NO_CRT=OFF` also sets
+`XXFC_STATIC_NO_CRT=OFF` before configuring xxfclib.
 
-```text
-> dumpbin /imports diec.exe
-    KERNEL32.dll
-```
+CMake preserves explicit choices and old cache entries. If a build directory
+still has the previous default, reconfigure it and rebuild.
 
-The link flags that produce this live in `src/console/CMakeLists.txt`:
-`/NODEFAULTLIB /ENTRY:x_entry_point /SUBSYSTEM:CONSOLE`, plus `/GS-` to drop
-the stack cookie (`__security_check_cookie` is a CRT symbol).
-
-Turn it off if you need to link something that expects a runtime:
-
-```bash
+```bat
 cmake -S cdie_source -B cdie_build -DCDIE_NO_CRT=OFF
+cmake --build cdie_build
 ```
 
-It is already off for Win32 and ARM64EC MSVC, for non-MSVC compilers and for
-every non-Windows target — see [LIMITATIONS.md](LIMITATIONS.md#runtime) for
-why.
-
-Only the console `diec` executable is CRT-free. The libraries (below) link the
-dynamic CRT so they interoperate with normally-compiled consumers.
-
-Two rules apply when adding code that will be compiled into this build:
-
-* **No standard library calls**, including implicit ones. Go through the `x_`
-  stubs in `core/utils.h`.
-* The freestanding xxfclib build supplies the compiler helpers needed by each
-  supported architecture: a page-by-page `__chkstk` probe on x64 and ARM64,
-  plus the ARM64 interlocked operations MSVC emits out of line. Large frames
-  therefore retain normal Windows guard-page growth without importing the CRT.
+Native MSVC x64 and ARM64 retain the experimental `-DCDIE_NO_CRT=ON` option.
+It selects `x_entry_point` and `/NODEFAULTLIB` for the console. The current
+engine can leave unresolved runtime symbols in this configuration. Use
+the hosted default for release builds.
 
 ### Windows GUI
 
@@ -209,8 +192,8 @@ About uses the reusable xxwidgets dialog. Enter or F5 scans, Ctrl+O opens a
 file, and Ctrl+Shift+D opens Options on the Scan page.
 
 The GUI uses a hosted C runtime. With `CDIE_NO_CRT=ON`, the GUI and xxwidgets
-link the runtime statically, while the console retains its CRT-free entry
-point and import behavior.
+link the runtime statically, while the console requests its custom
+entry point.
 
 ### The libraries
 

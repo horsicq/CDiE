@@ -28,8 +28,8 @@ cdie_stage_frontend_resources(cdie)
 # x_main().
 #
 # x86 additionally needs the compiler's 64-bit arithmetic helpers (_alldiv,
-# _allshr and friends) which live in libcmt, so the option defaults to ON
-# only for MSVC x64 and ARM64 builds.
+# _allshr and friends) which live in libcmt. Only MSVC x64 and ARM64 can
+# opt in to this configuration.
 
 # CDIE_NO_CRT is declared at the top level, where it also decides how the
 # die_engine archive is compiled. Here it is only consumed.

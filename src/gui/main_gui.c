@@ -51,6 +51,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../global.h"
 #include "gui_backend.h"
 #include "app/cdie_app.h"
 #include "app/cdie_translation.h"
@@ -118,7 +119,7 @@ static xxwidgets_widget *g_options, *g_aboutButton, *g_reportButton, *g_exit;
 static xxwidgets_scan_panel *g_panel;
 static xxwidgets_about_dialog *g_about;
 static xxwidgets_die_action g_pendingDie;
-static int g_running, g_pending, g_memorySettings, g_loaded, g_quit;
+static int g_running, g_pending, g_memorySettings, g_loaded, g_quit, g_fullscreen;
 static char *g_typePath;
 static gui_main_file_types g_fileTypes;
 /* No status line (Q1): the last message is kept (smoke runs read it), and
@@ -259,8 +260,7 @@ static xxwidgets_status read_panel_options(void)
 
 static void clear_scan(void)
 {
-    xxwidgets_scan_panel_clear(g_panel);
-    xxwidgets_widget_set_text(g_msec, "");
+    (void)gui_tree_clear(g_panel, 0);
 }
 
 /* The path field's text, from the process heap; NULL (reported) on failure. */
@@ -295,27 +295,47 @@ static xxwidgets_status selected_file_type(int *type_id)
     return XXWIDGETS_OK;
 }
 
-/* The file's concrete types into the File type combo (the user's pick kept
- * on a rescan of the same file), its size and addresses into the header. */
-static xxwidgets_status refresh_file_types(const char *path)
+static xxwidgets_status apply_file_header(const char *path, const gui_main_file_types *types)
 {
     xx_meta_string *records = NULL;
+    xxwidgets_status status = gui_main_file_types_records(types, &records);
+    if (status == XXWIDGETS_OK) status = gui_main_apply_file_facts(g_main, path, gui_main_file_types_scan_id(types));
+    if (status == XXWIDGETS_OK) status = xxwidgets_file_header_set_file_types(g_header, records, types->count, types->selected);
+    if (records) gui_main_file_types_free_records(records, types->count);
+    return status;
+}
+
+/* Loading types clears its destination even on failure. Keep the active
+ * selection and path until the replacement header is ready. */
+static xxwidgets_status refresh_file_types(const char *path)
+{
+    gui_main_file_types types = g_fileTypes;
     xxwidgets_status status;
     char *new_path;
     int keep = g_typePath && !lstrcmpA(g_typePath, path);
-    if (!gui_main_file_types_load(&g_fileTypes, path, keep)) return XXWIDGETS_PLATFORM_ERROR;
+    if (!gui_main_file_types_load(&types, path, keep)) return XXWIDGETS_PLATFORM_ERROR;
     new_path = xx_str_create(path);
     if (!new_path) return XXWIDGETS_OUT_OF_MEMORY;
-    status = gui_main_file_types_records(&g_fileTypes, &records);
-    if (status == XXWIDGETS_OK) status = xxwidgets_file_header_set_file_types(g_header, records, g_fileTypes.count, g_fileTypes.selected);
-    if (records) gui_main_file_types_free_records(records, g_fileTypes.count);
+    status = apply_file_header(path, &types);
+    if (status == XXWIDGETS_OK && g_typePath && !keep) status = gui_tree_clear(g_panel, 1);
     if (status != XXWIDGETS_OK) {
+        /* A widget setter may have updated only part of the header. */
+        if (g_loaded && g_typePath) (void)apply_file_header(g_typePath, &g_fileTypes);
         xx_str_free(new_path);
         return status;
     }
+    g_fileTypes = types;
     if (g_typePath) xx_str_free(g_typePath);
     g_typePath = new_path;
-    return gui_main_apply_file_facts(g_main, path, gui_main_file_types_scan_id(&g_fileTypes));
+    return XXWIDGETS_OK;
+}
+
+/* Show the loaded file again and re-enable the type combo after a rejected edit. */
+static void restore_loaded_path(void)
+{
+    if (!g_loaded || !g_typePath) return;
+    (void)xxwidgets_widget_set_text(g_path, g_typePath);
+    apply_loaded(1);
 }
 
 /* Opens path as the loaded file: its types, size and addresses; the scan bar
@@ -324,12 +344,13 @@ static int load_file(const char *path)
 {
     xxwidgets_status status = refresh_file_types(path);
     if (status != XXWIDGETS_OK) {
-        clear_scan();
-        (void)xxwidgets_file_header_clear(g_header);
-        gui_main_file_types_clear(&g_fileTypes);
-        if (g_typePath) xx_str_free(g_typePath);
-        g_typePath = NULL;
-        apply_loaded(0);
+        if (g_loaded && g_typePath) restore_loaded_path();
+        else {
+            clear_scan();
+            (void)xxwidgets_file_header_clear(g_header);
+            gui_main_file_types_clear(&g_fileTypes);
+            apply_loaded(0);
+        }
         /* A file the system will not open says why, in the words GTK and macOS use. */
         if (gui_error_file_reason(path)) {
             char text[512];
@@ -342,23 +363,31 @@ static int load_file(const char *path)
     return 1;
 }
 
+static char *read_open_path(void)
+{
+    char *path = read_path(CDIE_N_("Read file name"));
+    if (path && path[0]) return path;
+    restore_loaded_path();
+    if (path) {
+        HeapFree(GetProcessHeap(), 0, path);
+        MessageBeep(MB_ICONASTERISK);
+        xxwidgets_widget_focus(g_path);
+    }
+    return NULL;
+}
+
 static void do_scan(void)
 {
     char *path, *type = NULL;
     xxwidgets_status status;
     int ok, cancelled = 0, type_id = 0;
 
-    path = read_path(CDIE_N_("Read file name"));
+    path = read_open_path();
     if (!path) return;
-    if (!path[0]) {
-        HeapFree(GetProcessHeap(), 0, path);
-        MessageBeep(MB_ICONASTERISK);
-        xxwidgets_widget_focus(g_path);
-        return;
-    }
     status = read_panel_options();
     if (status != XXWIDGETS_OK) {
         HeapFree(GetProcessHeap(), 0, path);
+        restore_loaded_path();
         report_ui_error(CDIE_N_("Read scan options"), status);
         return;
     }
@@ -396,15 +425,27 @@ static void do_scan(void)
     apply_loaded(1);
 }
 
-/* A file chosen by the picker, Recent files, a drop or another instance:
- * into the path field, remembered, then scanned or only opened. */
+/* Direct and queued opens share the same history rules. With automatic
+ * scanning, do_scan remembers the path only after a successful scan. */
+static void do_open(void)
+{
+    char *path;
+    if (gui_frontend_scan_after_open()) {
+        do_scan();
+        return;
+    }
+    path = read_open_path();
+    if (!path) return;
+    if (load_file(path)) gui_frontend_remember_file(path);
+    HeapFree(GetProcessHeap(), 0, path);
+}
+
+/* File picker, Recent files and startup. */
 static void open_file(const char *path)
 {
-    if (xxwidgets_widget_set_text(g_path, path) != XXWIDGETS_OK) return;
-    gui_frontend_remember_file(path);
-    if (gui_frontend_scan_after_open()) do_scan();
-    else (void)load_file(path);
+    if (xxwidgets_widget_set_text(g_path, path) == XXWIDGETS_OK) do_open();
 }
+
 static void do_browse(void)
 {
     OPENFILENAMEW picker;
@@ -845,7 +886,6 @@ static LRESULT CALLBACK window_subclass(HWND handle, UINT message, WPARAM wp, LP
             if (data && data->dwData == GUI_FRONTEND_COPYDATA_ID && data->cbData > 1 && data->cbData <= GUI_PREFERENCE_PATH_MAX && data->lpData &&
                 ((const char *)data->lpData)[data->cbData - 1] == 0 && !memchr(data->lpData, 0, data->cbData - 1)) {
                 if (xxwidgets_widget_set_text(g_path, (const char *)data->lpData) == XXWIDGETS_OK) {
-                    gui_frontend_remember_file((const char *)data->lpData);
                     g_pending = ACTION_OPEN;
                     return TRUE;
                 }
@@ -865,19 +905,6 @@ static void do_recent(void)
     xxwidgets_status status = gui_frontend_recent_dialog(g_window, path, sizeof(path), &accepted);
     if (status == XXWIDGETS_OK && accepted) open_file(path);
     else if (status != XXWIDGETS_OK) report_ui_error(CDIE_N_("Recent files"), status);
-}
-
-/* The path field as typed: opened (scanned when Options say so). */
-static void do_open(void)
-{
-    char *path = read_path(CDIE_N_("Read file name"));
-    if (!path) return;
-    if (gui_frontend_scan_after_open()) do_scan();
-    else if (!path[0]) {
-        MessageBeep(MB_ICONASTERISK);
-        xxwidgets_widget_focus(g_path);
-    } else if (load_file(path)) gui_frontend_remember_file(path);
-    HeapFree(GetProcessHeap(), 0, path);
 }
 
 static void request_exit(void)
@@ -1006,23 +1033,69 @@ static void main_hooks(gui_main_hooks *hooks)
     hooks->file_types = &g_fileTypes;
 }
 
+/* Tools belong to the loaded file. Keep their path alive across modal
+ * callbacks even if another open replaces g_typePath. Open and Scan read
+ * the editable name themselves through their hooks. */
+static int snapshot_loaded_path(char **path)
+{
+    *path = NULL;
+    if (!g_loaded || !g_typePath) return 1;
+    *path = xx_str_create(g_typePath);
+    if (*path) return 1;
+    report_ui_error(CDIE_N_("Read file path"), XXWIDGETS_OUT_OF_MEMORY);
+    return 0;
+}
+
 /* An action of the main panel, carried out by the shared dispatcher. */
 static void run_die_action(const xxwidgets_die_action *action)
 {
     gui_main_hooks hooks;
-    char *path = read_path(CDIE_N_("Read file path"));
+    char *path = NULL;
+    switch (action->id) {
+        case XXWIDGETS_DIE_ACTION_TOOL:
+        case XXWIDGETS_DIE_ACTION_ENTRY_POINT:
+        case XXWIDGETS_DIE_ACTION_FORMAT:
+        case XXWIDGETS_DIE_ACTION_FORMAT_ARROW:
+        case XXWIDGETS_DIE_ACTION_FILE_TYPE:
+        case XXWIDGETS_DIE_ACTION_ENGINE:
+            if (!snapshot_loaded_path(&path)) return;
+            break;
+        default: break;
+    }
     main_hooks(&hooks);
     (void)gui_main_run_action(g_window, g_main, path ? path : "", action, &hooks);
-    if (path) HeapFree(GetProcessHeap(), 0, path);
+    if (path) xx_str_free(path);
+}
+
+static void toggle_fullscreen(void)
+{
+    xxwidgets_status status;
+    /* Closing in full screen should remember the previous window size. */
+    if (!g_fullscreen) gui_window_size_save(g_settings, g_window);
+    status = xxwidgets_window_set_fullscreen(g_window, !g_fullscreen);
+    if (status == XXWIDGETS_OK) g_fullscreen = !g_fullscreen;
+    else report_ui_error(CDIE_N_("Full screen"), status);
+}
+
+static void shortcuts_changed(void *user)
+{
+    (void)user;
+    /* Do not leave a borderless window with no way to toggle back. */
+    if (g_fullscreen && !gui_shortcuts_user_key(GUI_SHORTCUT_FULLSCREEN)[0]) toggle_fullscreen();
 }
 
 static void run_shortcut(gui_shortcut_action shortcut)
 {
     gui_main_hooks hooks;
-    char *path = read_path(CDIE_N_("Read file path"));
+    char *path = NULL;
+    if (shortcut == GUI_SHORTCUT_FULLSCREEN) {
+        toggle_fullscreen();
+        return;
+    }
+    if (shortcut >= GUI_SHORTCUT_TOOL_FIRST && shortcut <= GUI_SHORTCUT_TOOL_LAST && !snapshot_loaded_path(&path)) return;
     main_hooks(&hooks);
-    if (!gui_main_run_shortcut(g_window, g_main, path ? path : "", shortcut, &hooks) && path && !path[0]) xxwidgets_widget_focus(g_path);
-    if (path) HeapFree(GetProcessHeap(), 0, path);
+    if (!gui_main_run_shortcut(g_window, g_main, path ? path : "", shortcut, &hooks) && !g_loaded) xxwidgets_widget_focus(g_path);
+    if (path) xx_str_free(path);
 }
 
 /* What the main loop does once app_poll returns. */
@@ -1049,10 +1122,7 @@ static void on_event(xxwidgets_app *app, const xxwidgets_event *event, void *use
         return;
     }
     if (event->type == XXWIDGETS_EVENT_DROP_FILES && event->widget == g_window) {
-        if (event->path_count && xxwidgets_widget_set_text(g_path, event->paths[0]) == XXWIDGETS_OK) {
-            gui_frontend_remember_file(event->paths[0]);
-            g_pending = ACTION_OPEN;
-        }
+        if (event->path_count && xxwidgets_widget_set_text(g_path, event->paths[0]) == XXWIDGETS_OK) g_pending = ACTION_OPEN;
         return;
     }
     if (event->type == XXWIDGETS_EVENT_SHORTCUT) {
@@ -1288,6 +1358,7 @@ enum {
     SMOKE_INFO,
     SMOKE_DIRECTORY,
     SMOKE_RECENT,
+    SMOKE_RECENT_CLEAR,
     SMOKE_RECENT_EMPTY,
     SMOKE_SIGNATURE_CONFIRM,
     SMOKE_UPDATE_CANCEL,
@@ -1600,11 +1671,30 @@ static const smoke_picker g_smokePickers[] = {{L"Scan", L"Browse...", L"Select t
                                               {L"Hex", L"Choose font", NULL, NULL},
                                               {L"Disasm", L"Choose font...", NULL, NULL}};
 
+/* A category can be selectable even if the last letters are clipped.
+ * Check the actual client area and list font, not the control grid. */
+static int smoke_category_fits(HWND list, const WCHAR *page)
+{
+    RECT client;
+    SIZE extent;
+    HDC dc;
+    HFONT font;
+    HGDIOBJ previous;
+    int fits;
+    if (!list || !GetClientRect(list, &client) || !(dc = GetDC(list))) return 0;
+    font = (HFONT)SendMessageW(list, WM_GETFONT, 0, 0);
+    previous = font ? SelectObject(dc, font) : NULL;
+    fits = GetTextExtentPoint32W(dc, page, lstrlenW(page), &extent) && extent.cx + 2 <= client.right;
+    if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
+    ReleaseDC(list, dc);
+    return fits;
+}
+
 static int smoke_select_page(HWND window, const WCHAR *page)
 {
     HWND list = smoke_child(window, L"LISTBOX", NULL, 1);
     LRESULT index = list ? SendMessageW(list, LB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)page) : LB_ERR;
-    if (index == LB_ERR || SendMessageW(list, LB_SETCURSEL, (WPARAM)index, 0) == LB_ERR) return 0;
+    if (index == LB_ERR || !smoke_category_fits(list, page) || SendMessageW(list, LB_SETCURSEL, (WPARAM)index, 0) == LB_ERR) return 0;
     SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(list), LBN_SELCHANGE), (LPARAM)list);
     return 1;
 }
@@ -1887,6 +1977,7 @@ static BOOL smoke_nested(HWND window)
     if ((g_smokeAction == SMOKE_SCAN_COLORS || g_smokeAction == SMOKE_COLORS_OK) && g_smokePhase == 1) {
         if (lstrcmpW(title, L"Colors") || ++g_smokeNestedSeen < 3) return lstrcmpW(title, L"Colors") != 0;
         if (g_smokeAction == SMOKE_COLORS_OK && (checked = smoke_check_dialog(window, 0, g_smokeNestedSeen < 50)) < 0) return FALSE;
+        if (!smoke_category_fits(smoke_child(window, L"LISTBOX", NULL, 1), L"Category colors")) smoke_fail_at(__LINE__, window, NULL);
         if (IsWindowEnabled(g_smokeNestedParent) || !IsWindowEnabled(window) || IsWindowEnabled(native(g_window)) || IsWindowEnabled(native(g_smokeEnabledSibling)) ||
             IsWindowEnabled(native(g_smokeDisabledSibling)) || !smoke_child(window, L"Button", L"Cancel", 1))
             smoke_fail_at(__LINE__, window, NULL);
@@ -2289,6 +2380,13 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
         EnumChildWindows(window, smoke_information_fields, (LPARAM)&fields);
         if (!fields || (g_smokeExpect && !smoke_table_contains(window, g_smokeExpect))) smoke_fail_at(__LINE__, window, fields);
         smoke_close(window);
+    } else if (g_smokeAction == SMOKE_SHORTCUTS) {
+        /* Check editable bindings and the independent full-screen and tool rows. */
+        if (!smoke_table_contains(window, L"Database folders (alternate)") || !smoke_table_contains(window, L"F3") ||
+            !smoke_table_contains(window, L"Ctrl+Shift+D") || !smoke_table_contains(window, L"Full screen") || !smoke_table_contains(window, L"Ctrl+E") ||
+            !smoke_table_contains(window, L"Entropy") || !smoke_table_contains(window, L"Ctrl+Shift+N"))
+            smoke_fail_at(__LINE__, window, NULL);
+        smoke_close(window);
     } else if (g_smokeAction == SMOKE_OPTIONS_ESCAPE || g_smokeAction == SMOKE_OPTIONS_CLOSE) {
         PostMessageW(window, g_smokeAction == SMOKE_OPTIONS_ESCAPE ? WM_KEYDOWN : WM_CLOSE, g_smokeAction == SMOKE_OPTIONS_ESCAPE ? VK_ESCAPE : 0, 0);
     } else if (g_smokeAction == SMOKE_SCAN_COLORS || g_smokeAction == SMOKE_COLORS_OK) {
@@ -2429,7 +2527,7 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
         /* Done when the one fixture is counted and Scan is offered again. */
         if (!scan || !IsWindowEnabled(scan) || !smoke_label(window, L"Finished") || !smoke_label(window, L"Files: 1 ")) return FALSE;
         smoke_close(window);
-    } else if (g_smokeAction == SMOKE_RECENT || g_smokeAction == SMOKE_RECENT_EMPTY) {
+    } else if (g_smokeAction == SMOKE_RECENT || g_smokeAction == SMOKE_RECENT_CLEAR || g_smokeAction == SMOKE_RECENT_EMPTY) {
         HWND tree = smoke_child(window, WC_TREEVIEWW, NULL, 1);
         if (g_smokeAction == SMOKE_RECENT_EMPTY) {
             /* No history: a note and Close, nothing to pick. */
@@ -2438,16 +2536,17 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
                 smoke_fail_at(__LINE__, window, tree);
             smoke_close(window);
         } else {
-            HTREEITEM first = tree ? TreeView_GetRoot(tree) : NULL;
+            HTREEITEM target = tree ? TreeView_GetRoot(tree) : NULL;
             WCHAR text[MAX_PATH] = L"";
             TVITEMW item;
+            if (g_smokeAction == SMOKE_RECENT_CLEAR && target) target = TreeView_GetCount(tree) == 2 ? TreeView_GetNextSibling(tree, target) : NULL;
             ZeroMemory(&item, sizeof(item));
             item.mask = TVIF_TEXT;
-            item.hItem = first;
+            item.hItem = target;
             item.pszText = text;
             item.cchTextMax = MAX_PATH;
-            if (!first || !TreeView_GetItem(tree, &item) || !g_smokeExpect || lstrcmpiW(text, g_smokeExpect) || !smoke_child(window, L"Button", L"Cancel", 1) ||
-                !TreeView_SelectItem(tree, first)) {
+            if (!target || !TreeView_GetItem(tree, &item) || !g_smokeExpect || lstrcmpiW(text, g_smokeExpect) || !smoke_child(window, L"Button", L"Cancel", 1) ||
+                !TreeView_SelectItem(tree, target)) {
                 smoke_fail_at(__LINE__, window, tree);
                 PostMessageW(window, WM_CLOSE, 0, 0);
                 goto finished;
@@ -3438,6 +3537,71 @@ static int smoke_error_dialog(void)
     return passed;
 }
 
+/* Dropping a folder must not displace a file from Recent files or
+ * change the initial directory for the file picker. */
+static int smoke_rejected_drop(void)
+{
+    static const char history[] = "previous.zip\n";
+    gui_options_values saved, current;
+    xxwidgets_event drop = {0};
+    char *folder = xx_str_unicode_to_utf8(g_smokeFolder);
+    const char *paths[] = {folder};
+    if (!folder) return 0;
+    gui_preferences_get(&saved);
+    current = saved;
+    current.file.save_recent_files = 1;
+    memcpy(current.file.recent_files, history, sizeof(history));
+    gui_preferences_set(&current);
+    drop.type = XXWIDGETS_EVENT_DROP_FILES;
+    drop.widget = g_window;
+    drop.paths = paths;
+    drop.path_count = 1;
+    on_event(g_app, &drop, NULL);
+    xx_str_free(folder);
+    if (g_pending == ACTION_OPEN) {
+        g_pending = ACTION_NONE;
+        run_pending(ACTION_OPEN);
+    }
+    gui_preferences_get(&current);
+    gui_preferences_set(&saved);
+    return !g_loaded && !g_typePath && !g_fileTypes.count && xxwidgets_widget_set_text(g_path, "") == XXWIDGETS_OK &&
+           !strcmp(history, current.file.recent_files) && !strcmp(saved.file.last_directory, current.file.last_directory);
+}
+
+/* Reject a typed replacement while a report and a manual type are active. */
+static int smoke_rejected_replacement(int type_id, const WCHAR *executable)
+{
+    xxwidgets_widget *size = xxwidgets_value_field_control(xxwidgets_file_header_field(g_header, XXWIDGETS_FILE_HEADER_FILE_SIZE), XXWIDGETS_VALUE_FIELD_VALUE);
+    WCHAR before[64], after[64], missing[MAX_PATH];
+    SIZE_T length, current;
+    size_t count = xxwidgets_scan_panel_count(g_panel);
+    char *path, *expected;
+    int ok;
+    if (!size || !GetWindowTextW(native(size), before, 64) || xxwidgets_scan_panel_get_report(g_panel, NULL, 0, &length) != XXWIDGETS_OK || length <= 1) return 0;
+    wsprintfW(missing, L"%s\\missing.zip", g_smokeFolder);
+    if (!SetWindowTextW(native(g_path), missing) || IsWindowEnabled(native(g_type))) return 0;
+    do_open();
+    path = read_path(CDIE_N_("Read file name"));
+    expected = xx_str_unicode_to_utf8(executable);
+    ok = g_loaded && path && expected && g_typePath && !lstrcmpA(path, expected) && !lstrcmpA(g_typePath, expected) &&
+         gui_main_file_types_scan_id(&g_fileTypes) == type_id &&
+         IsWindowEnabled(native(g_type)) && IsWindowEnabled(native(g_scan)) && IsWindowEnabled(native(g_reportButton)) &&
+         GetWindowTextW(native(size), after, 64) && !lstrcmpW(before, after) && xxwidgets_scan_panel_count(g_panel) == count &&
+         xxwidgets_scan_panel_get_report(g_panel, NULL, 0, &current) == XXWIDGETS_OK && current == length;
+    if (expected) xx_str_free(expected);
+    if (path) HeapFree(GetProcessHeap(), 0, path);
+    return ok;
+}
+
+/* Load the fixture before invoking a tool. */
+static int smoke_load_tool_file(const WCHAR *file)
+{
+    char *path = xx_str_unicode_to_utf8(file);
+    int ok = path && SetWindowTextW(native(g_path), file) && load_file(path);
+    if (path) xx_str_free(path);
+    return ok;
+}
+
 /* Every key of the shortcut table (gui_shortcuts.c) reaches its action,
  * the tools' keys too, so they stay reachable without their old buttons. */
 static int smoke_shortcut_keys(void)
@@ -3454,7 +3618,7 @@ static int smoke_shortcut_keys(void)
                 {VK_F3, 0, 0, GUI_SHORTCUT_DATABASE_PATHS},
                 {VK_F4, 0, 0, GUI_SHORTCUT_FONTS},
                 {'I', 1, 0, GUI_SHORTCUT_TOOL_FIRST + GUI_TOOL_FILE_INFORMATION},
-                {'E', 1, 0, GUI_SHORTCUT_TOOL_FIRST + GUI_TOOL_ENTROPY},
+                {'N', 1, 1, GUI_SHORTCUT_TOOL_FIRST + GUI_TOOL_ENTROPY},
                 {'H', 1, 0, GUI_SHORTCUT_TOOL_FIRST + GUI_TOOL_HASH},
                 {'S', 1, 1, GUI_SHORTCUT_TOOL_FIRST + GUI_TOOL_STRINGS},
                 {'X', 1, 1, GUI_SHORTCUT_TOOL_FIRST + GUI_TOOL_HEX_VIEW},
@@ -3473,15 +3637,34 @@ static int smoke_shortcut_keys(void)
             smoke_write(text);
             return 0;
         }
+    /* Ctrl+E removes the caption and restores the original window style. */
+    {
+        LONG_PTR original = GetWindowLongPtrW(native(g_window), GWL_STYLE);
+        for (int pass = 0; pass < 2; ++pass) {
+            int action = smoke_shortcut('E', 1, 0);
+            LONG_PTR style;
+            if (action != SHORTCUT_ACTION(GUI_SHORTCUT_FULLSCREEN)) return 0;
+            run_pending(action);
+            style = GetWindowLongPtrW(native(g_window), GWL_STYLE);
+            if (!pass && (!g_fullscreen || (style & WS_CAPTION))) return 0;
+            if (pass && (g_fullscreen || ((style ^ original) & WS_OVERLAPPEDWINDOW))) return 0;
+        }
+    }
     /* Ctrl+U only with an updater; with one, it is Update database. */
     if (smoke_shortcut('U', 1, 0) != (gui_update_supported() ? SHORTCUT_ACTION(GUI_SHORTCUT_UPDATE) : ACTION_NONE)) return 0;
     /* A tool's key runs the tool through the shared dispatcher, on this program. */
     {
         WCHAR executable[MAX_PATH];
         DWORD length = GetModuleFileNameW(NULL, executable, MAX_PATH);
-        if (!length || length >= MAX_PATH || !SetWindowTextW(native(g_path), executable)) return 0;
+        if (!length || length >= MAX_PATH || !smoke_load_tool_file(executable)) return 0;
     }
-    if (!smoke_begin(L"Entropy", SMOKE_ENTROPY)) return 0;
+    /* A pending edit leaves the button and shortcut bound to the same file. */
+    if (!SetWindowTextW(native(g_path), L"") || !smoke_begin(L"Entropy", SMOKE_ENTROPY)) return 0;
+    {
+        xxwidgets_die_action action = {XXWIDGETS_DIE_ACTION_TOOL, XXWIDGETS_DIE_TOOL_ENTROPY, 0};
+        run_die_action(&action);
+    }
+    if (!smoke_finish() || !smoke_begin(L"Entropy", SMOKE_ENTROPY)) return 0;
     g_smokeEscape = 1;
     run_pending(SHORTCUT_ACTION(GUI_SHORTCUT_TOOL_FIRST + GUI_TOOL_ENTROPY));
     return smoke_finish();
@@ -3511,6 +3694,7 @@ static int run_smoke_steps(void)
      * layout (DIE_LOOK.md 3b.5). */
     if ((view = smoke_views(0)) != 0) return smoke_view_failed(__LINE__, view);
     if (!smoke_error_dialog()) return smoke_failed(__LINE__);
+    if (!smoke_rejected_drop()) return smoke_failed(__LINE__);
     if (xxwidgets_widget_kind(g_results) != XXWIDGETS_TREEVIEW || xxwidgets_widget_kind(g_type) != XXWIDGETS_COMBOBOX ||
         xxwidgets_widget_kind(g_flags) != XXWIDGETS_CHECKCOMBOBOX || xxwidgets_widget_kind(g_databases) != XXWIDGETS_CHECKCOMBOBOX ||
         xxwidgets_widget_kind(g_includeTags) != XXWIDGETS_CHECKCOMBOBOX || xxwidgets_widget_kind(g_excludeTags) != XXWIDGETS_CHECKCOMBOBOX ||
@@ -3584,6 +3768,7 @@ static int run_smoke_steps(void)
         smoke_last_message(status_text, sizeof(status_text));
         if (g_pending != ACTION_NONE || selected_file_type(&type_id) != XXWIDGETS_OK || type_id != binary_type || !strstr(status_text, "Scan complete (Binary)"))
             return smoke_failed(__LINE__);
+        if (!smoke_rejected_replacement(binary_type, executable)) return smoke_failed(__LINE__);
         /* The preferred (most specific) type again: back to the type-0 scan. */
         SendMessageW(native(g_type), CB_SETCURSEL, g_fileTypes.preferred, 0);
         SendMessageW(native(g_window), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(native(g_type)), CBN_SELCHANGE), (LPARAM)native(g_type));
@@ -3652,7 +3837,7 @@ static int run_smoke_steps(void)
             xx_str_free(expected);
             if (!smoke_finish() || status != XXWIDGETS_OK || !accepted || !same) return smoke_failed(__LINE__);
         }
-    }
+    } else if (!smoke_load_tool_file(executable)) return smoke_failed(__LINE__);
     /* Options > Scan offers the main and the custom database only. */
     if (!smoke_begin_page(L"Scan", SMOKE_SCAN_PAGE, 1) || do_settings(GUI_OPTIONS_FONTS) != 0 || !smoke_finish()) return smoke_failed(__LINE__);
     if (!smoke_begin_page(L"Scan", SMOKE_SCAN_CANCEL, 1) || do_settings(GUI_OPTIONS_FONTS) != 0 || !smoke_finish() || !g_bFlagDeep ||
@@ -3908,16 +4093,41 @@ static int run_smoke_steps(void)
         xx_str_free(utf8);
         if (!passed) return smoke_failed(__LINE__);
     }
+    {
+        /* The report through its shortcut shows exactly the panel's report. */
+        char *report;
+        int passed;
+        if (xxwidgets_scan_panel_get_report(g_panel, NULL, 0, &report_length) != XXWIDGETS_OK || report_length <= 1 ||
+            !(report = (char *)HeapAlloc(GetProcessHeap(), 0, report_length)))
+            return smoke_failed(__LINE__);
+        passed = xxwidgets_scan_panel_get_report(g_panel, report, report_length, NULL) == XXWIDGETS_OK &&
+                 smoke_shortcut('R', 1, 1) == SHORTCUT_ACTION(GUI_SHORTCUT_REPORT) && smoke_begin(L"Scan report", SMOKE_REPORT);
+        if (passed) {
+            g_smokeExpectText = report;
+            do_report();
+            passed = smoke_finish();
+        }
+        HeapFree(GetProcessHeap(), 0, report);
+        if (!passed) return smoke_failed(__LINE__);
+    }
     /* Each tool from its button's function again, closed with Escape. */
     for (size_t i = 0; i < sizeof(g_smokeTools) / sizeof(g_smokeTools[0]); ++i) {
-        if (!SetWindowTextW(native(g_path), g_smokeTools[i].fixture ? g_smokeElf : executable) || !smoke_begin(g_smokeTools[i].title, g_smokeTools[i].action))
-            return smoke_failed(__LINE__);
+        /* Leave a different valid name in the field. The fixture's table
+         * must still contain its own entry until the next load. */
+        if (g_smokeTools[i].fixture) {
+            gui_options_values options;
+            gui_preferences_get(&options);
+            if (!smoke_load_tool_file(g_smokeElf) || gui_tree_set_scan_preferences(&options.scan) != XXWIDGETS_OK ||
+                TreeView_GetCount(native(g_results)) || xxwidgets_scan_panel_count(g_panel) || IsWindowEnabled(native(g_reportButton)) ||
+                !SetWindowTextW(native(g_path), executable))
+                return smoke_failed(__LINE__);
+        }
+        if (!smoke_begin(g_smokeTools[i].title, g_smokeTools[i].action)) return smoke_failed(__LINE__);
         g_smokeEscape = 1;
         if (g_smokeTools[i].fixture) g_smokeExpect = L"Direct";
         g_smokeTools[i].open();
-        if (!smoke_finish()) return smoke_failed(__LINE__);
+        if (!smoke_finish() || (g_smokeTools[i].fixture && !smoke_load_tool_file(executable))) return smoke_failed(__LINE__);
     }
-    if (!SetWindowTextW(native(g_path), executable)) return smoke_failed(__LINE__);
     {
         /* The tools' own pickers and forms, each opened and cancelled, then Escape. */
         static const smoke_inner strings[] = {{L"Save", L"Save filtered strings as CSV", NULL}};
@@ -3957,23 +4167,6 @@ static int run_smoke_steps(void)
     status = xxwidgets_about_dialog_show(g_about, g_window);
     if (status != XXWIDGETS_OK || !smoke_finish()) return smoke_failed(__LINE__);
     {
-        /* The report through its shortcut shows exactly the panel's report. */
-        char *report;
-        int passed;
-        if (xxwidgets_scan_panel_get_report(g_panel, NULL, 0, &report_length) != XXWIDGETS_OK || report_length <= 1 ||
-            !(report = (char *)HeapAlloc(GetProcessHeap(), 0, report_length)))
-            return smoke_failed(__LINE__);
-        passed = xxwidgets_scan_panel_get_report(g_panel, report, report_length, NULL) == XXWIDGETS_OK &&
-                 smoke_shortcut('R', 1, 1) == SHORTCUT_ACTION(GUI_SHORTCUT_REPORT) && smoke_begin(L"Scan report", SMOKE_REPORT);
-        if (passed) {
-            g_smokeExpectText = report;
-            do_report();
-            passed = smoke_finish();
-        }
-        HeapFree(GetProcessHeap(), 0, report);
-        if (!passed) return smoke_failed(__LINE__);
-    }
-    {
         char *original_path = xx_str_create(gui_backend_main_db_path());
         int changed;
         if (!original_path || !smoke_begin_page(L"Scan", SMOKE_SIGNATURES_CANCEL, 0)) {
@@ -3998,18 +4191,28 @@ static int run_smoke_steps(void)
             return smoke_failed(__LINE__);
     }
     {
-        /* Recent files without history: a note and Close. */
-        gui_options_values saved, empty;
-        char chosen[GUI_PREFERENCE_PATH_MAX];
+        /* Clear is the last choice. It opens no file and leaves history enabled. */
+        gui_options_values saved, current;
+        char chosen[GUI_PREFERENCE_PATH_MAX] = "";
         int accepted = 1;
         gui_preferences_get(&saved);
-        empty = saved;
-        empty.file.recent_files[0] = 0;
-        gui_preferences_set(&empty);
-        if (!smoke_begin(L"Recent files", SMOKE_RECENT_EMPTY)) {
+        current = saved;
+        current.file.save_recent_files = 1;
+        memcpy(current.file.recent_files, "example.zip\n", sizeof("example.zip\n"));
+        gui_preferences_set(&current);
+        if (!smoke_begin(L"Recent files", SMOKE_RECENT_CLEAR)) {
             gui_preferences_set(&saved);
             return smoke_failed(__LINE__);
         }
+        g_smokeExpect = L"Clear";
+        status = gui_frontend_recent_dialog(g_window, chosen, sizeof(chosen), &accepted);
+        gui_preferences_get(&current);
+        if (!smoke_finish() || status != XXWIDGETS_OK || accepted || *chosen || !current.file.save_recent_files || *current.file.recent_files ||
+            !smoke_begin(L"Recent files", SMOKE_RECENT_EMPTY)) {
+            gui_preferences_set(&saved);
+            return smoke_failed(__LINE__);
+        }
+        /* The next visit offers a note and Close. */
         status = gui_frontend_recent_dialog(g_window, chosen, sizeof(chosen), &accepted);
         gui_preferences_set(&saved);
         if (!smoke_finish() || status != XXWIDGETS_OK || accepted) return smoke_failed(__LINE__);
@@ -4021,7 +4224,7 @@ static int run_smoke_steps(void)
     if (smoke_shortcut(VK_F2, 0, 0) != SHORTCUT_ACTION(GUI_SHORTCUT_OPTIONS) || smoke_shortcut('R', 1, 0) != SHORTCUT_ACTION(GUI_SHORTCUT_RECENT) ||
         !smoke_shortcut_keys())
         return smoke_failed(__LINE__);
-    if (xxwidgets_scan_panel_clear(g_panel) != XXWIDGETS_OK || xxwidgets_scan_panel_count(g_panel) != 0 || TreeView_GetCount(native(g_results)) != 0)
+    if (gui_tree_clear(g_panel, 0) != XXWIDGETS_OK || xxwidgets_scan_panel_count(g_panel) != 0 || TreeView_GetCount(native(g_results)) != 0)
         return smoke_failed(__LINE__);
     if (IsWindowEnabled(native(g_reportButton)) || smoke_shortcut('R', 1, 1) != ACTION_NONE) return smoke_failed(__LINE__);
     if (!smoke_begin_ex(L"Scan report", SMOKE_UNEXPECTED, 0)) return smoke_failed(__LINE__);
@@ -4041,11 +4244,16 @@ static int run_smoke(void)
     return result;
 }
 
-static int is_smoke_requested(void)
+enum startup_mode { STARTUP_NORMAL, STARTUP_SMOKE, STARTUP_VERSION };
+
+static enum startup_mode startup_mode_requested(void)
 {
-    int argc = 0, requested = 0;
+    int argc = 0;
+    enum startup_mode mode = STARTUP_NORMAL;
     WCHAR **args = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (!args) return 0;
+    if (!args) return STARTUP_NORMAL;
+    /* As in Qt, only a lone version switch bypasses normal startup. */
+    if (argc == 2 && (!lstrcmpW(args[1], L"--version") || !lstrcmpW(args[1], L"-v"))) mode = STARTUP_VERSION;
     for (int i = 1; i < argc; ++i) {
         if (!lstrcmpW(args[i], L"--")) break;
         if (!lstrcmpW(args[i], L"--translation")) {
@@ -4056,10 +4264,24 @@ static int is_smoke_requested(void)
             ++i;
             continue;
         }
-        if (!lstrcmpW(args[i], L"--smoke-test")) requested = 1;
+        if (!lstrcmpW(args[i], L"--smoke-test")) mode = STARTUP_SMOKE;
     }
     LocalFree(args);
-    return requested;
+    return mode;
+}
+
+static void print_version(void)
+{
+    static const char line[] = "Detect It Easy v" X_APPLICATIONVERSION "\r\n";
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD written;
+    /* A GUI process may have a redirected stdout but no console. Preserve
+     * that handle and borrow the parent's console only when stdout is absent. */
+    if (!output || output == INVALID_HANDLE_VALUE) {
+        if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;
+        output = GetStdHandle(STD_OUTPUT_HANDLE);
+    }
+    if (output && output != INVALID_HANDLE_VALUE) WriteFile(output, line, (DWORD)(sizeof(line) - 1), &written, NULL);
 }
 
 /* --smoke-update installed|current|failed|box-current|ask-no|ask-yes: 1 + the
@@ -4278,12 +4500,17 @@ int gui_run(void)
     xxwidgets_config config = {XXWIDGETS_BACKEND_NATIVE, on_event, NULL};
     xxwidgets_rect bounds = {8, 4, 100, 27};
     xxwidgets_status status;
-    int result = 0, smoke = is_smoke_requested();
+    enum startup_mode mode = startup_mode_requested();
+    int result = 0, smoke = mode == STARTUP_SMOKE;
     WCHAR title[160], ready[512];
     WCHAR *base;
     const char *startup_error = NULL;
     char *utf8_title;
 
+    if (mode == STARTUP_VERSION) {
+        print_version();
+        return 0;
+    }
     g_updateSmoke = update_smoke_requested();
     if (g_updateSmoke < 0) return 2;
     g_memorySettings = smoke || g_updateSmoke;
@@ -4359,9 +4586,8 @@ int gui_run(void)
         else if (!stored) startup_error = CDIE_TR("Saved options cannot be read; the defaults are used.");
         if (status == XXWIDGETS_OK) status = apply_options(&values);
         if (status != XXWIDGETS_OK) report_ui_error("Apply saved options", status);
-        /* The user's keys over the shared table: every key the old buttons
-         * had keeps working, the tools' too. */
-        if (gui_shortcuts_user_start(g_settings, gui_update_supported(), NULL, NULL) != XXWIDGETS_OK ||
+        /* Explicit bindings take priority over new defaults. */
+        if (gui_shortcuts_user_start(g_settings, gui_update_supported(), shortcuts_changed, NULL) != XXWIDGETS_OK ||
             gui_shortcuts_user_install(g_window, ACTION_SHORTCUT) != XXWIDGETS_OK) {
             result = 1;
             goto finish;
@@ -4438,7 +4664,7 @@ finish:
     gui_frontend_instance_close();
     if (!smoke && !g_settingsSmoke && !g_updateSmoke && g_settings && g_main) {
         gui_options_values final_values;
-        gui_window_size_save(g_settings, g_window);
+        if (!g_fullscreen) gui_window_size_save(g_settings, g_window);
         if (current_options(&final_values) == XXWIDGETS_OK) (void)gui_settings_save(g_settings, &final_values, g_optionsPage);
     }
     gui_shortcuts_user_stop();

@@ -26,6 +26,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ```
 
+MSVC builds use the standard C runtime by default. If an older build tree
+cached `CDIE_NO_CRT=ON`, use a fresh build directory or reconfigure with
+`-DCDIE_NO_CRT=OFF`. See [Windows runtime options](BUILDING.md#windows-runtime-options).
+
 On Windows or Linux, add `-DCDIE_BUILD_GUI=OFF` to build without the GUI.
 To use a database elsewhere, add
 `-DCDIE_DATABASE_DIR=/path/to/Detect-It-Easy` (the folder containing `db/`).

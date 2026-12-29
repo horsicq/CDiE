@@ -281,7 +281,7 @@ xxwidgets_status gui_frontend_recent_dialog(xxwidgets_widget *owner, char *path,
 {
     gui_options_values values;
     char paths[16][GUI_PREFERENCE_PATH_MAX];
-    const char *items[16];
+    const char *items[16 + 1];
     size_t count, selection = 0;
     xxwidgets_status status;
     if (!owner || !path || !capacity || !accepted) return XXWIDGETS_INVALID_ARGUMENT;
@@ -289,8 +289,18 @@ xxwidgets_status gui_frontend_recent_dialog(xxwidgets_widget *owner, char *path,
     gui_preferences_get(&values);
     count = values.file.save_recent_files ? recent_decode(values.file.recent_files, paths) : 0;
     for (size_t i = 0; i < count; ++i) items[i] = paths[i];
-    status = xxwidgets_choice_dialog(owner, CDIE_TR("Recent files"), items, count, &selection, accepted);
+    if (count) items[count] = CDIE_TR("Clear");
+    status = xxwidgets_choice_dialog(owner, CDIE_TR("Recent files"), items, count ? count + 1 : 0, &selection, accepted);
     if (status == XXWIDGETS_OK && *accepted) {
+        if (count && selection == count) {
+            /* The normal settings save persists an empty history, including
+             * when the files originally came from Qt's RecentFiles. */
+            gui_preferences_get(&values);
+            memset(values.file.recent_files, 0, sizeof(values.file.recent_files));
+            gui_preferences_set(&values);
+            *accepted = 0;
+            return XXWIDGETS_OK;
+        }
         if (selection >= count || strlen(paths[selection]) >= capacity) {
             *accepted = 0;
             return XXWIDGETS_INVALID_ARGUMENT;

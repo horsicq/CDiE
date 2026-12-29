@@ -498,15 +498,29 @@ static int gui_concrete_file_type(XFileType type)
     return type != XFT_UNKNOWN && type != XFT_PE && type != XFT_ELF && type != XFT_MACHO && type != XFT_ARCHIVE && type != XFT_IMAGE && type != XFT_CLI_ASSEMBLY;
 }
 
+static const char *gui_extra_type_name(int type)
+{
+    switch (type) {
+        case GUI_FILE_TYPE_TEXT: return "Text";
+        case GUI_FILE_TYPE_UNICODE: return "Unicode";
+        case GUI_FILE_TYPE_7ZIP: return "7-Zip";
+        case GUI_FILE_TYPE_BMP: return "BMP";
+        case GUI_FILE_TYPE_GIF: return "GIF";
+        case GUI_FILE_TYPE_RIFF: return "RIFF";
+        case GUI_FILE_TYPE_UTF8: return "UTF8";
+        default: return NULL;
+    }
+}
+
 static int gui_selectable_file_type(int type)
 {
-    return type == GUI_FILE_TYPE_TEXT || type == GUI_FILE_TYPE_UNICODE || type == GUI_FILE_TYPE_7ZIP ||
+    return gui_extra_type_name(type) ||
            (type > 0 && type < XFT_COUNT && (gui_concrete_file_type((XFileType)type) || type == XFT_ARCHIVE));
 }
 
 static int gui_scan_file_type(int type)
 {
-    return type == GUI_FILE_TYPE_TEXT || type == GUI_FILE_TYPE_UNICODE || type == GUI_FILE_TYPE_7ZIP ? XFT_BINARY : type;
+    return gui_extra_type_name(type) ? XFT_BINARY : type;
 }
 
 static void gui_collect_file_type(XFileType type, void *pUserData)
@@ -518,30 +532,75 @@ static void gui_collect_file_type(XFileType type, void *pUserData)
     if (context->count < sizeof(context->types) / sizeof(context->types[0])) context->types[context->count++] = type;
 }
 
-static void gui_extra_file_types(const char *path, int *text, int *unicode, int *seven_zip, int *rar)
+typedef struct gui_extra_types {
+    int text, unicode, utf8, seven_zip, rar, media;
+} gui_extra_types;
+
+/* Only a valid multibyte sequence (including a BOM) distinguishes UTF8 from
+ * ASCII. Look past the sample only to finish its last character. */
+static int gui_utf8_text(const unsigned char *data, size_t sample, size_t available)
+{
+    size_t i = 0;
+    int multibyte = 0;
+    while (i < sample) {
+        unsigned char lead = data[i++];
+        size_t more;
+        if (lead < 0x7f) continue;
+        if (lead < 0xc2 || lead > 0xf4) return 0;
+        more = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+        if (more > available - i) return 0;
+        /* Reject overlong sequences, surrogates and values above U+10FFFF. */
+        if ((lead == 0xe0 && data[i] < 0xa0) || (lead == 0xed && data[i] >= 0xa0) ||
+            (lead == 0xf0 && data[i] < 0x90) || (lead == 0xf4 && data[i] >= 0x90)) return 0;
+        while (more--)
+            if ((data[i++] & 0xc0) != 0x80) return 0;
+        multibyte = 1;
+    }
+    return multibyte;
+}
+
+static void gui_extra_file_types(const char *path, gui_extra_types *extra)
 {
     static const unsigned char seven_zip_magic[6] = {0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c};
     static const unsigned char rar_magic[6] = {0x52, 0x61, 0x72, 0x21, 0x1a, 0x07};
-    unsigned char buffer[65536];
+    enum { sample = 65536 };
+    unsigned char buffer[sample + 3];
     xx_io_device *device = xx_io_file_open(path, "rb");
-    ssize_t count;
+    ssize_t available;
+    size_t count;
     size_t i, plain = 0, pairs = 0, zero_pairs = 0;
-    *text = *unicode = *seven_zip = *rar = 0;
+    xx_rt_memset(extra, 0, sizeof(*extra));
     if (!device) return;
-    count = xx_io_read(device, buffer, sizeof(buffer));
+    available = xx_io_read(device, buffer, sizeof(buffer));
     xx_io_close(device);
-    if (count <= 0) return;
-    if (count >= 6 && !xx_rt_memcmp(buffer, seven_zip_magic, sizeof(seven_zip_magic))) *seven_zip = 1;
-    if (count >= 7 && !xx_rt_memcmp(buffer, rar_magic, sizeof(rar_magic)) && (buffer[6] == 0 || (count >= 8 && buffer[6] == 1 && buffer[7] == 0))) *rar = 1;
-    if (count >= 2 && ((buffer[0] == 0xff && buffer[1] == 0xfe) || (buffer[0] == 0xfe && buffer[1] == 0xff))) *unicode = 1;
-    for (i = 0; i < (size_t)count; ++i)
+    if (available <= 0) return;
+    count = (size_t)available > sample ? sample : (size_t)available;
+    if (count >= 6 && !xx_rt_memcmp(buffer, seven_zip_magic, sizeof(seven_zip_magic))) extra->seven_zip = 1;
+    if (count >= 7 && !xx_rt_memcmp(buffer, rar_magic, sizeof(rar_magic)) && (buffer[6] == 0 || (count >= 8 && buffer[6] == 1 && buffer[7] == 0))) extra->rar = 1;
+    if (count >= 2 && ((buffer[0] == 0xff && buffer[1] == 0xfe) || (buffer[0] == 0xfe && buffer[1] == 0xff))) extra->unicode = 1;
+    for (i = 0; i < count; ++i)
         if (buffer[i] == '\t' || buffer[i] == '\r' || buffer[i] == '\n' || buffer[i] >= 0x20) ++plain;
-    for (i = 0; i + 1 < (size_t)count; i += 2) {
+    for (i = 0; i + 1 < count; i += 2) {
         ++pairs;
         if ((buffer[i] == 0 && buffer[i + 1] >= 0x20) || (buffer[i + 1] == 0 && buffer[i] >= 0x20)) ++zero_pairs;
     }
-    if (plain == (size_t)count) *text = 1;
-    if (pairs >= 2 && zero_pairs * 4 >= pairs * 3) *unicode = *text = 1;
+    if (plain == count) {
+        extra->text = 1;
+        extra->utf8 = gui_utf8_text(buffer, count, (size_t)available);
+    } else if (count >= 13 && (!xx_rt_memcmp(buffer, "GIF87a", 6) || !xx_rt_memcmp(buffer, "GIF89a", 6)) &&
+               (buffer[6] || buffer[7]) && (buffer[8] || buffer[9])) {
+        extra->media = GUI_FILE_TYPE_GIF;
+    } else if (count >= 26 && !xx_rt_memcmp(buffer, "BM", 2)) {
+        uint32_t dib = xx_data_get_le32(buffer + 14);
+        uint32_t pixels = xx_data_get_le32(buffer + 10);
+        if (dib >= 12 && dib <= count - 14 && pixels >= 14 + dib && pixels < xx_data_get_le32(buffer + 2))
+            extra->media = GUI_FILE_TYPE_BMP;
+    } else if (count >= 12 && !xx_rt_memcmp(buffer, "RIFF", 4) && xx_data_get_le32(buffer + 4) >= 4 &&
+               !xx_rt_memcmp(buffer + 8, "WAVE", 4)) {
+        extra->media = GUI_FILE_TYPE_RIFF;
+    }
+    /* Pixel or PCM data can also have a zero in every second byte. */
+    if (!extra->media && pairs >= 2 && zero_pairs * 4 >= pairs * 3) extra->unicode = extra->text = 1;
 }
 
 int gui_backend_file_types(const char *pUtf8Path, gui_backend_file_type_fn pTypeFn, void *pUserData)
@@ -555,7 +614,7 @@ int gui_backend_file_types(const char *pUtf8Path, gui_backend_file_type_fn pType
     if (pTypeFn) {
         size_t i;
         int has_apk = 0, has_archive = 0, has_archive_type = 0, has_rar = 0;
-        int text = 0, unicode = 0, seven_zip = 0, rar = 0;
+        gui_extra_types extra;
         pTypeFn(0, "Automatic", pUserData);
         for (i = 0; i < context.count; ++i) {
             if (context.types[i] == XFT_APK) has_apk = 1;
@@ -568,12 +627,14 @@ int gui_backend_file_types(const char *pUtf8Path, gui_backend_file_type_fn pType
             if (type == XFT_JAR && has_apk) continue; /* Qt lists APK as ZIP, never JAR. */
             if (gui_concrete_file_type((XFileType)type) || type == XFT_ARCHIVE) pTypeFn(type, xft_to_string((XFileType)type), pUserData);
         }
-        gui_extra_file_types(pUtf8Path, &text, &unicode, &seven_zip, &rar);
-        if (rar && !has_rar) pTypeFn(XFT_RAR, xft_to_string(XFT_RAR), pUserData);
-        if (!has_archive && (seven_zip || rar || has_archive_type)) pTypeFn(XFT_ARCHIVE, xft_to_string(XFT_ARCHIVE), pUserData);
-        if (text) pTypeFn(GUI_FILE_TYPE_TEXT, "Text", pUserData);
-        if (unicode) pTypeFn(GUI_FILE_TYPE_UNICODE, "Unicode", pUserData);
-        if (seven_zip) pTypeFn(GUI_FILE_TYPE_7ZIP, "7-Zip", pUserData);
+        gui_extra_file_types(pUtf8Path, &extra);
+        if (extra.rar && !has_rar) pTypeFn(XFT_RAR, xft_to_string(XFT_RAR), pUserData);
+        if (!has_archive && (extra.seven_zip || extra.rar || has_archive_type)) pTypeFn(XFT_ARCHIVE, xft_to_string(XFT_ARCHIVE), pUserData);
+        if (extra.text) pTypeFn(GUI_FILE_TYPE_TEXT, gui_extra_type_name(GUI_FILE_TYPE_TEXT), pUserData);
+        if (extra.unicode) pTypeFn(GUI_FILE_TYPE_UNICODE, gui_extra_type_name(GUI_FILE_TYPE_UNICODE), pUserData);
+        if (extra.seven_zip) pTypeFn(GUI_FILE_TYPE_7ZIP, gui_extra_type_name(GUI_FILE_TYPE_7ZIP), pUserData);
+        if (extra.media) pTypeFn(extra.media, gui_extra_type_name(extra.media), pUserData);
+        if (extra.utf8) pTypeFn(GUI_FILE_TYPE_UTF8, gui_extra_type_name(GUI_FILE_TYPE_UTF8), pUserData);
     }
     return 1;
 }
@@ -1702,6 +1763,7 @@ static void facts_other(gui_backend_facts *facts, xx_io_device *device, int gene
     switch (facts->type_id) {
         case XFT_BINARY: facts_qt_row(facts, "Unknown", "Unknown", "NOEXEC", "Unknown"); break;
         case GUI_FILE_TYPE_TEXT:
+        case GUI_FILE_TYPE_UTF8:
         case GUI_FILE_TYPE_UNICODE: facts_qt_row(facts, "Unknown", "Unknown", "", ""); break;
         case GUI_FILE_TYPE_7ZIP: facts_qt_row(facts, "LE", "Data", "", "Archive"); break;
         case XFT_ARCHIVE: {
@@ -1719,6 +1781,9 @@ static void facts_other(gui_backend_facts *facts, xx_io_device *device, int gene
         case XFT_APK: facts_qt_row(facts, "Unknown", "Data", "Universal", "Package"); break;
         case XFT_PDF: facts_qt_row(facts, "Unknown", "Unknown", "NOEXEC", "Document"); break;
         case XFT_PNG: facts_qt_row(facts, "BE", "Unknown", "NOEXEC", "Unknown"); break;
+        case GUI_FILE_TYPE_GIF:
+        case GUI_FILE_TYPE_BMP:
+        case GUI_FILE_TYPE_RIFF:
         case XFT_JPEG: facts_qt_row(facts, "Unknown", "Unknown", "NOEXEC", "Unknown"); break;
         case XFT_MACHOFAT: {
             unsigned char magic[4];
@@ -1797,7 +1862,7 @@ int gui_backend_file_facts(const char *path, int type_id, gui_backend_facts *fac
     facts_types types;
     xx_io_device *device;
     int64_t size;
-    int text = 0, unicode = 0, seven_zip = 0, rar = 0;
+    gui_extra_types extra;
     int ok = 1;
     if (!facts) return 0;
     xx_rt_memset(facts, 0, sizeof(*facts));
@@ -1808,9 +1873,9 @@ int gui_backend_file_facts(const char *path, int type_id, gui_backend_facts *fac
     types.first = 0;
     types.count = 0;
     if (!die_engine_detect_file_types(path, facts_type, &types) || !types.first) return 0;
-    gui_extra_file_types(path, &text, &unicode, &seven_zip, &rar);
-    if (rar && type_id == XFT_RAR) types.found = 1;
-    if ((seven_zip || rar) && type_id == XFT_ARCHIVE) types.found = 1;
+    gui_extra_file_types(path, &extra);
+    if (extra.rar && type_id == XFT_RAR) types.found = 1;
+    if ((extra.seven_zip || extra.rar) && type_id == XFT_ARCHIVE) types.found = 1;
     if (type_id && type_id < XFT_COUNT && !types.found) return 0;
     if (!(device = xx_io_file_open(path, "rb"))) return 0;
     size = xx_io_total_size(device);
@@ -1827,18 +1892,17 @@ int gui_backend_file_facts(const char *path, int type_id, gui_backend_facts *fac
                 break;
             }
         if (type_id == XFT_BINARY) {
-            if (seven_zip) type_id = GUI_FILE_TYPE_7ZIP;
-            else if (rar) type_id = XFT_RAR;
-            else if (unicode) type_id = GUI_FILE_TYPE_UNICODE;
-            else if (text) type_id = GUI_FILE_TYPE_TEXT;
+            if (extra.seven_zip) type_id = GUI_FILE_TYPE_7ZIP;
+            else if (extra.rar) type_id = XFT_RAR;
+            else if (extra.media) type_id = extra.media;
+            else if (extra.unicode) type_id = GUI_FILE_TYPE_UNICODE;
+            else if (extra.utf8) type_id = GUI_FILE_TYPE_UTF8;
+            else if (extra.text) type_id = GUI_FILE_TYPE_TEXT;
         }
     }
     facts->type_id = type_id;
-    copy_field(facts->type_name, sizeof(facts->type_name),
-               type_id == GUI_FILE_TYPE_TEXT      ? "Text"
-               : type_id == GUI_FILE_TYPE_UNICODE ? "Unicode"
-               : type_id == GUI_FILE_TYPE_7ZIP    ? "7-Zip"
-                                                  : xft_to_string((XFileType)type_id));
+    const char *extra_name = gui_extra_type_name(type_id);
+    copy_field(facts->type_name, sizeof(facts->type_name), extra_name ? extra_name : xft_to_string((XFileType)type_id));
     facts->page = type_id == GUI_FILE_TYPE_7ZIP ? GUI_FACTS_PAGE_ARCHIVE : facts_page(type_id);
     facts->file_size = (uint64_t)size;
     facts->base_bits = facts_size_bits(facts->file_size);
@@ -1866,6 +1930,7 @@ int gui_backend_file_facts(const char *path, int type_id, gui_backend_facts *fac
                        : facts->page == GUI_FACTS_PAGE_LE      ? (type_id == XFT_LX ? "LX" : "LE")
                        : facts->page == GUI_FACTS_PAGE_DEX     ? "DEX"
                        : facts->page == GUI_FACTS_PAGE_ARCHIVE ? facts->type_name
+                       : extra.media == type_id || type_id == GUI_FILE_TYPE_UTF8 ? facts->type_name
                        : facts->page == GUI_FACTS_PAGE_COM     ? ""
                                                                : "Binary");
             int generic_archive = 0, k;

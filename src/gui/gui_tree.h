@@ -31,6 +31,9 @@ int gui_tree_scan(xxwidgets_widget *owner, xxwidgets_scan_panel *panel, const ch
  * gui_tree_scan do nothing. */
 int gui_tree_event(xxwidgets_scan_panel *panel, const xxwidgets_event *event);
 const char *gui_tree_process(xxwidgets_widget *owner);
+/* Drop the visible results and the rows used to reapply Scan options.
+ * Keep the file information when a replacement header is already loaded. */
+xxwidgets_status gui_tree_clear(xxwidgets_scan_panel *panel, int keep_file_info);
 /* Releases the last scan's rows, e.g. before exit. */
 void gui_tree_reset(void);
 #endif

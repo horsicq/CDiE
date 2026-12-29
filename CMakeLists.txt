@@ -158,23 +158,11 @@ endif()
 # -Wpedantic), its own C11, and its own _CRT_SECURE_NO_WARNINGS, so it loses
 # nothing by being configured first.
 #
-# Whether the console links without the CRT also has to be settled BEFORE
-# xxfclib is configured, because it decides how the archive itself must be
-# compiled: a /NODEFAULTLIB program cannot link objects that reference
-# __GSHandlerCheck or carry /DEFAULTLIB records. x86 additionally needs the
-# compiler's 64-bit arithmetic helpers (_alldiv, _allshr and friends) from
-# libcmt. The in-tree compiler helpers cover x64 and ARM64, so those are the
-# two architectures where this defaults to ON.
-set(CDIE_NO_CRT_SUPPORTED FALSE)
-if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|ARM64)$")
-    set(CDIE_NO_CRT_SUPPORTED TRUE)
-    set(CDIE_NO_CRT_DEFAULT ON)
-else()
-    set(CDIE_NO_CRT_DEFAULT OFF)
-endif()
-option(CDIE_NO_CRT "Link without the C runtime (KERNEL32 import only)" ${CDIE_NO_CRT_DEFAULT})
-
-if(CDIE_NO_CRT AND MSVC AND NOT CDIE_NO_CRT_SUPPORTED)
+# Choose the console runtime before configuring xxfclib. The engine archive
+# uses CRT functions, so even targets with freestanding compiler helpers
+# need a hosted build by default. Keep the explicit switch for experiments.
+option(CDIE_NO_CRT "Attempt a CRT-free console on native MSVC x64 or ARM64" OFF)
+if(CDIE_NO_CRT AND MSVC AND NOT CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|ARM64)$")
     message(FATAL_ERROR
         "CDIE_NO_CRT is supported only for MSVC x64 and ARM64 targets")
 endif()
@@ -456,6 +444,11 @@ option(CDIE_BUILD_TESTS "Build the public compatibility tests" OFF)
 if(CDIE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    if(WIN32 AND TARGET cdie_gui)
+        add_test(NAME cdie.gui_version COMMAND "${CMAKE_COMMAND}"
+            "-DPROGRAM=$<TARGET_FILE:cdie_gui>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_gui_version.cmake")
+    endif()
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/private_tests/CMakeLists.txt")

@@ -14,10 +14,8 @@ cleanup. The console, GUI, and DIE library retain the `die_engine_scan_*`
 compatibility wrappers, which transfer results into caller-owned
 `xx_scan_result` storage released with `xx_scan_result_free()`.
 
-Every layer reaches the runtime only through `core/utils.h` (the `x_` stubs).
-On Windows those stubs are implemented on Win32 alone, so the shipped
-executable imports nothing but `KERNEL32.dll` — see
-[The runtime layer](#the-runtime-layer).
+The Windows console uses the hosted C runtime by default. Its platform
+wrappers also use Win32 APIs. See [The runtime layer](#the-runtime-layer).
 
 File Information uses `app/cdie_file_info.c` as a shared synchronous native
 collector. `--info` prints only the file row and, for fat Mach-O, the fat
@@ -538,13 +536,9 @@ See [JS_ENGINE.md](JS_ENGINE.md).
   the child cleanly. POSIX uses `posix_spawn` and, like `system()`, ignores
   SIGINT and SIGQUIT until the child exits.
 
-**Why `diec` starts a separate program.** `diec` is CRT-free and imports
-only `KERNEL32.dll` ([The runtime layer](#the-runtime-layer)). An HTTPS
-client cannot be: WinHTTP is a DLL of its own, libcurl is loaded at run time,
-and xxnetlib and xxgithub are hosted C11 libraries. Keeping the network code
-in `die-update` costs `diec` only the KERNEL32 process functions in the
-import table below, and leaves a scanner that opens no connection unless an
-update is asked for.
+**Why `diec` starts a separate program.** Keeping the network libraries
+in `die-update` lets the console run without the optional updater dependencies.
+It starts the updater only when the user requests it.
 
 **How the network libraries link.** xxnetlib links `xxfclib::xxfclib`
 unless its cache variable `XXNETLIB_XXFCLIB_TARGET` names another target.
@@ -565,14 +559,10 @@ builds neither `die-update` nor **Update database**.
 Because every call site already goes through `utils.h`, the implementation
 behind it is free to change. It does, on one axis: `#if defined(_WIN32)`.
 
-**On Windows every stub is Win32.** Not "mostly Win32" — the C standard
-library is not called at all, and with the default MSVC 64-bit build it is not
-even linked. `x_strlen` is `lstrlenA`, `x_malloc` is `HeapAlloc` on
-`GetProcessHeap()`, `x_fopen` is `CreateFileW` and the returned `void *` is a
-`HANDLE`, `x_printf` formats into a buffer and hands it to `WriteFile` on
-`GetStdHandle(STD_OUTPUT_HANDLE)`. The current Release console image imports 71
-`KERNEL32.dll` symbols on x64; the ARM64 image adds
-`IsProcessorFeaturePresent` for CPU capability detection. The import set is:
+**Windows.** The default build links the C runtime for startup and engine
+functions. The Windows wrappers also use Win32 APIs directly. For example,
+`x_malloc` uses `HeapAlloc` on `GetProcessHeap()`. These are some of the
+Win32 calls used by the console.
 
 | Area | Functions |
 | --- | --- |
@@ -612,20 +602,19 @@ Everywhere else the same stubs forward to `<string.h>`, `<stdlib.h>`,
 
 ### Entry point
 
-`main` does not exist. `console/main_console.c` defines `x_main`, and what
-reaches it depends on the build:
+`console/main_console.c` defines `x_main`. The entry point in
+`core/utils_entry.c` depends on the runtime configuration.
 
-* **CRT-free** (`CDIE_NO_CRT`, the MSVC x64/ARM64 default) — the linker entry is
-  `x_entry_point` in `utils_entry.c`. It calls `x_startup`, which splits
-  `GetCommandLineW()` into `argv` using the documented Microsoft quoting
-  rules, converts each argument to UTF-8, calls `x_main` and passes the result
-  to `ExitProcess`.
+* **Hosted (default)**. On Windows, `main` calls `x_run_command_line` to
+  convert the wide command line to UTF-8 before calling `x_main`. On other
+  platforms, `main` forwards its arguments directly.
+* **Experimental CRT-free console**. On native MSVC x64 or ARM64,
+  `CDIE_NO_CRT=ON` selects `x_entry_point`. It calls `x_startup`, which
+  passes the result of `x_run_command_line` to `ExitProcess`.
 
   The split between the two functions is not cosmetic. On x64 the call into
   `x_startup` establishes the call-relative stack alignment expected by
   compiled code; on ARM64 it preserves the ABI's 16-byte SP alignment.
-
-* **Hosted** — a one-line `main` forwards to `x_main`.
 
 The CRT-free entry object supplies `memset`, `memcpy`, `memmove`, `memcmp`,
 `strlen`, `abs`, and `labs`, plus the `_fltused` marker MSVC references from

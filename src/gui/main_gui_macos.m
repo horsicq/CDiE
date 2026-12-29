@@ -163,7 +163,7 @@ static int load_file(const char *path, int keep_choice);
  * refresh the tags. */
 static xxwidgets_status reload_panel_tags(void)
 {
-    xxwidgets_status status = xxwidgets_scan_panel_clear(g_panel);
+    xxwidgets_status status = gui_tree_clear(g_panel, 0);
     if (g_type_path) {
         NSString *path = [[g_type_path retain] autorelease];
         (void)load_file([path UTF8String], 0);
@@ -219,6 +219,7 @@ static int load_file(const char *path, int keep_choice)
         gui_error_open_status(message, sizeof(message), path);
         queue_error(message);
         (void)xxwidgets_file_header_clear(g_header);
+        (void)gui_tree_clear(g_panel, 0);
         [g_type_path release]; g_type_path = nil;
         apply_loaded_state();
         return 0;
@@ -229,7 +230,10 @@ static int load_file(const char *path, int keep_choice)
     if (status == XXWIDGETS_OK) status = gui_main_apply_file_facts(g_main, path, gui_main_file_types_scan_id(&g_types));
     if (status == XXWIDGETS_OK) status = xxwidgets_file_name_bar_set_loaded_path(g_bar, path);
     if (status != XXWIDGETS_OK) report_ui_error(CDIE_N_("File type"), status);
-    if (![g_type_path isEqualToString:string(path)]) { [g_type_path release]; g_type_path = [string(path) copy]; }
+    if (![g_type_path isEqualToString:string(path)]) {
+        if (g_type_path) (void)gui_tree_clear(g_panel, 1);
+        [g_type_path release]; g_type_path = [string(path) copy];
+    }
     apply_loaded_state();
     (void)xxwidgets_file_name_bar_set_recent_available(g_bar, history_enabled());
     return 1;
@@ -296,7 +300,7 @@ static int do_scan(void)
     g_scan_type[0] = 0;
     /* No file: the results stay, as on Windows. */
     if (!field_path(path, sizeof(path))[0]) { NSBeep(); xxwidgets_widget_focus(g_path); return 0; }
-    xxwidgets_scan_panel_clear(g_panel);
+    (void)gui_tree_clear(g_panel, 0);
     if (!load_file(path, g_type_path && !strcmp([g_type_path UTF8String] ?: "", path))) return 0;
     type_id = gui_main_file_types_scan_id(&g_types);
     if (xxwidgets_scan_panel_get_flags(g_panel, &flags) != XXWIDGETS_OK ||
@@ -517,21 +521,22 @@ static void do_recent(void)
     else if (status != XXWIDGETS_OK) report_ui_error("Recent files", status);
 }
 
-/* One queued menu or keyboard command, run after polling returns: by the
- * main loop and the smoke test, through the shared dispatcher. */
+/* Keep the loaded file's name alive through modal callbacks. Open and
+ * Scan read the editable field through their own hooks. */
 static void run_action(int action)
 {
-    char path[4096];
     if (action == ACTION_NONE) return;
-    (void)gui_main_run_shortcut(g_window, g_main, field_path(path, sizeof(path)), (gui_shortcut_action)action, &g_hooks);
+    NSString *path = [g_type_path copy];
+    (void)gui_main_run_shortcut(g_window, g_main, [path UTF8String] ?: "", (gui_shortcut_action)action, &g_hooks);
+    [path release];
     show_errors();
 }
 /* One queued panel action (a button of the main window), likewise. */
 static void run_panel_action(const xxwidgets_die_action *action)
 {
-    char path[4096];
-    /* PATH_EDITED: the results stay; the next scan loads the typed path. */
-    (void)gui_main_run_action(g_window, g_main, field_path(path, sizeof(path)), action, &g_hooks);
+    NSString *path = [g_type_path copy];
+    (void)gui_main_run_action(g_window, g_main, [path UTF8String] ?: "", action, &g_hooks);
+    [path release];
     show_errors();
 }
 static void run_pending(void)
@@ -1603,7 +1608,7 @@ static int smoke_test(NSString *path)
 
         /* 27-28: without a report, Report and its menu item do nothing; an
          * Automatic scan, which the cases below use, enables both. */
-        if (!delegate || !item || xxwidgets_scan_panel_clear(g_panel) != XXWIDGETS_OK || report_available() || [delegate validateMenuItem:item] ||
+        if (!delegate || !item || gui_tree_clear(g_panel, 0) != XXWIDGETS_OK || report_available() || [delegate validateMenuItem:item] ||
             !smoke_begin("Scan report", SMOKE_ABSENT, SMOKE_CHECK_NONE, NULL, nil)) return 27;
         run_action(ACTION_REPORT);
         if (!smoke_finish()) return 27;
@@ -1719,6 +1724,14 @@ static int smoke_test(NSString *path)
         preferences.file.save_recent_files = history;
         gui_preferences_set(&preferences);
         if (!ok) return 55;
+        /* Editing the name leaves panel tools and menu items on the loaded file. */
+        {
+            xxwidgets_die_action tool = {XXWIDGETS_DIE_ACTION_TOOL, XXWIDGETS_DIE_TOOL_ENTROPY, 0};
+            if (xxwidgets_widget_set_text(g_path, "") != XXWIDGETS_OK ||
+                !smoke_begin("Entropy", SMOKE_BUTTON, SMOKE_CHECK_TOOL, "Close", nil)) return 56;
+            run_panel_action(&tool);
+            if (!smoke_finish()) return 56;
+        }
         /* 56-68: each tool's File menu item opens its dialog (Close); Hash once more with Escape. */
         for (i = 0; i < sizeof(tools) / sizeof(tools[0]); ++i) {
             item = smoke_menu(tools[i].action, nil);
@@ -1732,7 +1745,8 @@ static int smoke_test(NSString *path)
         }
         if (!smoke_begin("Hash", SMOKE_ESCAPE, SMOKE_CHECK_TOOL, NULL, nil)) return 68;
         run_action(ACTION_HASH);
-        if (!smoke_finish()) return 68;
+        if (!smoke_finish() || xxwidgets_widget_get_text(g_path, after, sizeof(after), NULL) != XXWIDGETS_OK || after[0] ||
+            xxwidgets_widget_set_text(g_path, before) != XXWIDGETS_OK) return 68;
         /* 69-71: the dialogs a Mach-O may leave empty, on one synthetic row. */
         {
             xx_export_record record = {"CDIEExport", NULL, 7, 0, UINT64_C(0x100001000)};

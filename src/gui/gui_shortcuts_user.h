@@ -2,10 +2,9 @@
 #ifndef CDIE_GUI_SHORTCUTS_USER_H
 #define CDIE_GUI_SHORTCUTS_USER_H
 /* The user's keys over the standard table (gui_shortcuts.h), one main window
- * per program. Each action has one key the user can change, its first standard
- * one. The other standard keys of an action (F3, Ctrl+Q, Cmd+comma) keep
- * working beside it, unless the action has no key or another one took them.
- * The settings store keeps only the differences, in cdie/Shortcuts/. */
+ * per program. Each standard binding has its own editor row. Alternate
+ * keys share the action and use a separate setting with suffix Alternate
+ * under cdie/Shortcuts/. */
 #include "gui_shortcuts.h"
 #include <xxfclib/settings/xx_settings.h>
 
@@ -17,7 +16,7 @@ void gui_shortcuts_user_stop(void);
 /* Binds the keys in use to window; events carry action_base + action. */
 xxwidgets_status gui_shortcuts_user_install(xxwidgets_widget *window, int action_base);
 
-/* The key of an action in use, "" for none. */
+/* The primary key of an action, "" when unassigned. */
 const char *gui_shortcuts_user_key(gui_shortcut_action action);
 
 /* The key a macOS menu item of the action shows: the extra key that belongs to
