@@ -64,6 +64,17 @@ if(CDIE_BUILD_GUI)
             set(CMAKE_POLICY_DEFAULT_CMP0126 NEW)
             set(XXWIDGETS_BUILD_EXAMPLES OFF)
             set(XXWIDGETS_BUILD_TESTS OFF)
+            # The optional view shares the format and image types with xxvis.
+            # Keep source packages without xxvis buildable.
+            if(NOT DEFINED XXWIDGETS_XXVIS_DIR)
+                set(XXWIDGETS_XXVIS_DIR "${CDIE_XXWIDGETS_DIR}/../xxvis")
+            endif()
+            if(CDIE_BUILD_GUI AND TARGET xxfclib::xxfclib AND
+               EXISTS "${CDIE_XXWIDGETS_DIR}/src/xxwidget_visualization_dialog.c" AND
+               (TARGET xxvis::xxvis OR (CMAKE_VERSION VERSION_GREATER_EQUAL 3.21 AND EXISTS "${XXWIDGETS_XXVIS_DIR}/CMakeLists.txt")))
+                set(XXWIDGETS_USE_XXFCLIB_TARGET ON)
+                set(XXWIDGETS_BUILD_VISUALIZATION ON)
+            endif()
             # The Signatures window's Debug button, on the engine built here.
             if(TARGET xxfclib::die_engine)
                 set(XXWIDGETS_BUILD_SIGNATURE_DEBUGGER ON)

@@ -61,10 +61,12 @@ option(XXFC_CODEPAGE_JAPANESE "Include Japanese CP932" ON)
 set(XXFC_CODEPAGE_CHINESE OFF CACHE BOOL "Include Chinese CP936 and CP950" FORCE)
 set(XXFC_CODEPAGE_KOREAN OFF CACHE BOOL "Include Korean CP949" FORCE)
 
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/cdie_frontends.cmake")
+
 # Compile only the optional format streams used by this application.
 if(NOT TARGET xxfclib::xxfclib)
-    # File Information does not use DataStructs (no xxdatastructs).
-    set(XXFC_ENABLE_STREAM_DATASTRUCTS OFF)
+    # File Information reads the DataStructs stream in desktop builds.
+    set(XXFC_ENABLE_STREAM_DATASTRUCTS ${CDIE_BUILD_GUI})
     set(XXFC_ENABLE_STREAM_IMPORT ON)
     set(XXFC_ENABLE_STREAM_EXPORT ON)
     # Resource expansion uses the native PE/ELF resource stream readers.
@@ -81,7 +83,6 @@ set(CMAKE_C_EXTENSIONS OFF)
 option(CDIE_WERROR "Treat compiler warnings as errors" OFF)
 
 # Supported frontend matrix and migration of cached legacy TUI settings.
-include("${CMAKE_CURRENT_LIST_DIR}/cmake/cdie_frontends.cmake")
 if(CDIE_BUILD_GUI AND NOT (WIN32 OR APPLE OR (UNIX AND NOT APPLE)))
     message(FATAL_ERROR "The cdie native GUI requires Windows, macOS, or a GTK desktop")
 endif()

@@ -8,6 +8,10 @@
 #include "gui_format_rows.h"
 #include "gui_zip.h"
 #include "gui_file_information.h"
+#include "gui_file_search.h"
+#ifdef CDIE_HAVE_VISUALIZATION
+#include <xxwidgets/xxwidget_visualization.h>
+#endif
 #include "gui_hex_view.h"
 #include "gui_disasm.h"
 #include "gui_error.h"
@@ -430,6 +434,24 @@ static void report_status(xxwidgets_widget *owner, const gui_main_hooks *hooks, 
     report_error(owner, hooks, message);
 }
 
+/* Use the same preferred type and fallback as File Information, without
+ * loading the structure browser or requiring a scan database. */
+static xxwidgets_status gui_mime_show(xxwidgets_widget *owner, const char *path)
+{
+    gui_backend_facts facts = {0};
+    xxwidgets_status status;
+    const char *title = CDIE_TR("MIME");
+    xx_io_device *file = xx_io_file_open(path, "rb");
+    int64_t size = file ? xx_io_total_size(file) : -1;
+    if (file) xx_io_close(file);
+    if (size < 0 || (size && !gui_backend_file_facts(path, 0, &facts)))
+        status = gui_error_show_file(owner, title, CDIE_N_("Cannot read %s."), path, NULL);
+    else
+        status = xxwidgets_text_dialog(owner, title, !size ? "inode/x-empty" : facts.mime_type[0] ? facts.mime_type : "application/octet-stream");
+    gui_backend_facts_free(&facts);
+    return status;
+}
+
 static void run_virustotal(xxwidgets_widget *owner, const char *path, const gui_main_hooks *hooks)
 {
     cdie_hash_data *data = NULL;
@@ -596,6 +618,13 @@ int gui_main_run_action(xxwidgets_widget *owner, xxwidgets_die_main_panel *panel
         case XXWIDGETS_DIE_ACTION_TOOL:
             if (grid_tool(action->value, &tool)) run_tool(owner, tool, path, hooks);
             else if (action->value == XXWIDGETS_DIE_TOOL_VIRUSTOTAL) run_virustotal(owner, path, hooks);
+            else if (!path || !path[0]) report_error(owner, hooks, CDIE_TR("Choose a file"));
+            else if (action->value == XXWIDGETS_DIE_TOOL_MIME) report_status(owner, hooks, CDIE_N_("MIME"), gui_mime_show(owner, path));
+            else if (action->value == XXWIDGETS_DIE_TOOL_SEARCH) report_status(owner, hooks, CDIE_N_("Search"), gui_file_search_show(owner, path));
+#ifdef CDIE_HAVE_VISUALIZATION
+            else if (action->value == XXWIDGETS_DIE_TOOL_VISUALIZATION)
+                report_status(owner, hooks, CDIE_N_("Visualization"), xxwidget_visualization_dialog(owner, path));
+#endif
             return 1;
         case XXWIDGETS_DIE_ACTION_ENTRY_POINT: run_entry_point(owner, path, scan_type_id(hooks), hooks); return 1;
         case XXWIDGETS_DIE_ACTION_FORMAT:

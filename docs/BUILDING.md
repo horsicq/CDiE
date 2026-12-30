@@ -262,12 +262,27 @@ library only); run it again after the icon changes.
 
 ## Packaging
 
-Every package carries `die-update`, the signature database updater, when the
-build has it. It needs the `xxnetlib` and `xxgithub` sources: CMake looks in
-`dep/xxnetlib` and `dep/xxgithub`, then `../_mylibs/`, or takes
-`CDIE_XXNETLIB_DIR` and `CDIE_XXGITHUB_DIR`. Without them it prints a warning
-and builds every package without `die-update` (and without the GUI's
-**Update database**); the packaging scripts then warn instead of failing.
+A full checkout pins the C release client [xxgithub 0.1.0-cdie](../../_mylibs/xxgithub/README.md)
+and its xxnetlib transport to the same repository commit. With CMake 3.20
+or newer, a fresh default configuration discovers both under `../_mylibs/`
+and enables **Update database** in the GUI. No extra clone is needed.
+To build the GUI and the command-line updater from the repository root, run
+
+```sh
+cmake -S cdie_source -B cdie_build
+cmake --build cdie_build --target cdie_gui cdie_update --config Release
+```
+
+The updater executable is named `die-update`. On macOS, build the
+`cdie_bundle_updater` target to copy it into `die.app`. A full build also
+runs that target. The configure log shows the paths after
+`cdie: die-update with xxnetlib`.
+
+For a separate source layout, CMake searches `dep/` first, then
+`../_mylibs/`. Set `CDIE_XXNETLIB_DIR` and `CDIE_XXGITHUB_DIR` to override
+the paths, or use a fresh build directory to discard old cached paths.
+If either dependency is missing, CMake warns and omits the updater.
+Use `-DCDIE_BUILD_UPDATER=OFF` to leave it out explicitly.
 
 | Package | Script | Programs | Shipped database |
 | --- | --- | --- | --- |

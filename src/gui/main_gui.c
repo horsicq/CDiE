@@ -82,6 +82,7 @@
 #include "gui_shortcuts_user.h"
 #include "gui_window_size.h"
 #include "resource.h"
+#include <xxdemangle/xxdemangle.h>
 
 #if defined(_M_ARM64) || defined(_M_ARM64EC) || defined(_M_ARM) || defined(__aarch64__) || defined(__arm__)
 #define CDIE_GUI_ARM_TARGET 1
@@ -417,7 +418,7 @@ static void do_scan(void)
         note_message_wide(text);
         if (type_name) xx_str_wfree(type_name);
     } else {
-        xxwidgets_widget_set_text(g_msec, "");
+        (void)xxwidgets_scan_panel_set_elapsed(g_panel, -1);
         if (cancelled) note_message(CDIE_TR("Scan cancelled."));
         else show_error(CDIE_TR("Cannot scan the file."));
     }
@@ -1047,12 +1048,61 @@ static int snapshot_loaded_path(char **path)
     return 0;
 }
 
+/* This dialog owns only the two edits. It can be opened even before a file
+ * is loaded, without replacing the current scan or changing its settings. */
+static void demangle_text(HWND control, const char *text)
+{
+    WCHAR *wide = xx_str_utf8_to_unicode(text);
+    SetWindowTextW(control, wide ? wide : L"");
+    if (wide) xx_str_wfree(wide);
+}
+
+static INT_PTR CALLBACK demangle_dialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    (void)lparam;
+    if (message == WM_INITDIALOG) {
+        demangle_text(dialog, CDIE_TR("Demangle"));
+        demangle_text(GetDlgItem(dialog, IDC_SYMBOL_LABEL), CDIE_TR("Symbol"));
+        demangle_text(GetDlgItem(dialog, IDC_RESULT_LABEL), CDIE_TR("Result"));
+        demangle_text(GetDlgItem(dialog, IDOK), CDIE_TR("Demangle"));
+        demangle_text(GetDlgItem(dialog, IDCANCEL), CDIE_TR("Close"));
+        SendDlgItemMessageW(dialog, IDC_SYMBOL, EM_SETLIMITTEXT, 4096, 0);
+        return TRUE;
+    }
+    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (message != WM_COMMAND) return FALSE;
+    if (LOWORD(wparam) == IDC_SYMBOL && HIWORD(wparam) == EN_CHANGE) {
+        SetDlgItemTextW(dialog, IDC_DEMANGLED, L"");
+        return TRUE;
+    }
+    if (LOWORD(wparam) == IDOK) {
+        WCHAR input[4097];
+        char *symbol, *result = NULL;
+        GetDlgItemTextW(dialog, IDC_SYMBOL, input, 4097);
+        symbol = xx_str_unicode_to_utf8(input);
+        if (symbol && xxdemangle_alloc(symbol, XXDEMANGLE_MODE_AUTO, &result) == XXDEMANGLE_STATUS_OK)
+            demangle_text(GetDlgItem(dialog, IDC_DEMANGLED), result);
+        else demangle_text(GetDlgItem(dialog, IDC_DEMANGLED), CDIE_TR("Cannot demangle this symbol."));
+        if (symbol) xx_str_free(symbol);
+        if (result) xxdemangle_free(result);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 /* An action of the main panel, carried out by the shared dispatcher. */
 static void run_die_action(const xxwidgets_die_action *action)
 {
     gui_main_hooks hooks;
     char *path = NULL;
     switch (action->id) {
+        case XXWIDGETS_DIE_ACTION_DEMANGLE:
+            if (DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_DEMANGLE), native(g_window), demangle_dialog, 0) == -1)
+                show_error(CDIE_TR("Cannot open the Demangle dialog."));
+            return;
         case XXWIDGETS_DIE_ACTION_TOOL:
         case XXWIDGETS_DIE_ACTION_ENTRY_POINT:
         case XXWIDGETS_DIE_ACTION_FORMAT:
@@ -1180,7 +1230,8 @@ static int create_controls(void)
     int i;
     /* Update database is in the right column above Shortcuts (Q2), disabled
      * without an updater; the tag filters stay in the scan bar (Q3). */
-    if (xxwidgets_die_main_panel_create(g_window, XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS, &g_main) != XXWIDGETS_OK) return 0;
+    if (xxwidgets_die_main_panel_create(g_window, XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_SHOW_DEMANGLE |
+                                        XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS, &g_main) != XXWIDGETS_OK) return 0;
     bar = xxwidgets_die_main_panel_file_name_bar(g_main);
     g_header = xxwidgets_die_main_panel_file_header(g_main);
     g_panel = xxwidgets_die_main_panel_scan_panel(g_main);
@@ -1362,6 +1413,7 @@ enum {
     SMOKE_RECENT_CLEAR,
     SMOKE_RECENT_EMPTY,
     SMOKE_SIGNATURE_CONFIRM,
+    SMOKE_SIGNATURE_OPTIONS,
     SMOKE_UPDATE_CANCEL,
     SMOKE_UPDATE_FAILED,
     SMOKE_PROGRESS_CANCEL,
@@ -1751,11 +1803,23 @@ static void smoke_click(HWND window, const WCHAR *text)
     } else smoke_fail_at(__LINE__, window, button);
 }
 
+static unsigned g_smokeSectionRows;
+
 static BOOL CALLBACK smoke_information_fields(HWND child, LPARAM data)
 {
     HWND *table = (HWND *)data;
     WCHAR class_name[32];
     GetClassNameW(child, class_name, 32);
+    if (!lstrcmpW(class_name, L"ListBox")) {
+        int count = (int)SendMessageW(child, LB_GETCOUNT, 0, 0);
+        for (int i = 0; i < count; ++i) {
+            WCHAR name[64];
+            LRESULT length = SendMessageW(child, LB_GETTEXTLEN, i, 0);
+            if (length > 0 && length < 64 && SendMessageW(child, LB_GETTEXT, i, (LPARAM)name) != LB_ERR &&
+                !lstrcmpW(name, L"IMAGE_SECTION_HEADER"))
+                ++g_smokeSectionRows;
+        }
+    }
     if (!lstrcmpW(class_name, WC_LISTVIEWW) && ListView_GetItemCount(child) > 0) *table = child;
     return TRUE;
 }
@@ -2612,6 +2676,24 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
         if (!smoke_inner_step(window)) return FALSE;
         smoke_close(window);
 
+    } else if (g_smokeAction == SMOKE_SIGNATURE_OPTIONS) {
+        static const WCHAR *labels[] = {L"Recursive", L"Deep", L"Verbose", L"Heuristic", L"Profiling", L"Show type", L"Show version", L"Show info"};
+        for (int i = 0; i < 8; ++i) {
+            HWND box = smoke_child(window, L"Button", labels[i], 1);
+            if (!box || !IsWindowEnabled(box) || (SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED) != (g_smokePhase ? i == 0 : i != 0)) {
+                smoke_fail_at(__LINE__, window, box);
+                break;
+            }
+        }
+        if (!g_smokeFailed && !g_smokePhase) {
+            for (int i = 0; i < 8; ++i) smoke_click(window, labels[i]);
+            smoke_click(window, L"Run");
+            g_smokePhase = 1;
+            return FALSE;
+        }
+        if (!g_smokeFailed && !smoke_label(window, L"Run complete") && ++g_smokePhase < 50) return FALSE;
+        if (g_smokePhase >= 50) smoke_fail_at(__LINE__, window, NULL);
+        smoke_click(window, L"Close");
     } else if (g_smokeAction == SMOKE_SIGNATURE_CONFIRM) {
         /* Edit the signature, then Open: "Unsaved signature" asks first; Cancel keeps the edit. */
         HWND read_only = smoke_child(window, L"Button", L"Read-only", 1);
@@ -4322,14 +4404,190 @@ static int run_smoke_steps(void)
     return 0;
 }
 
-static int run_smoke(int gzip_only)
+static int g_demangleChecked;
+
+static void CALLBACK smoke_try_demangle(HWND window, UINT msg, UINT_PTR timer, DWORD time)
 {
-    int result = gzip_only ? run_gzip_smoke() : run_smoke_steps();
+    HWND dialog = GetActiveWindow();
+    WCHAR result[256];
+    (void)window;
+    (void)msg;
+    (void)time;
+    if (!dialog || GetWindow(dialog, GW_OWNER) != native(g_window) || !GetDlgItem(dialog, IDC_SYMBOL)) return;
+    KillTimer(NULL, timer);
+    SetDlgItemTextW(dialog, IDC_SYMBOL, L"_Z3fooi");
+    SendDlgItemMessageW(dialog, IDOK, BM_CLICK, 0, 0);
+    GetDlgItemTextW(dialog, IDC_DEMANGLED, result, 256);
+    g_demangleChecked = !lstrcmpW(result, L"foo(int)");
+    SetDlgItemTextW(dialog, IDC_SYMBOL, L"?other@@YAHH@Z");
+    if (GetWindowTextLengthW(GetDlgItem(dialog, IDC_DEMANGLED))) g_demangleChecked = 0;
+    SendDlgItemMessageW(dialog, IDOK, BM_CLICK, 0, 0);
+    GetDlgItemTextW(dialog, IDC_DEMANGLED, result, 256);
+    if (!wcsstr(result, L"other(int)")) g_demangleChecked = 0;
+    SendDlgItemMessageW(dialog, IDCANCEL, BM_CLICK, 0, 0);
+}
+
+static int smoke_load_zip(void)
+{
+    /* ZIP_STORED test.txt containing "test". */
+    static const BYTE sample[] = {0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0x00,
+                                  0x0c, 0x7e, 0x7f, 0xd8, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x08, 0x00,
+                                  0x00, 0x00, 0x74, 0x65, 0x73, 0x74, 0x2e, 0x74, 0x78, 0x74, 0x74, 0x65, 0x73, 0x74,
+                                  0x50, 0x4b, 0x01, 0x02, 0x14, 0x03, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                  0x21, 0x00, 0x0c, 0x7e, 0x7f, 0xd8, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+                                  0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x01,
+                                  0x00, 0x00, 0x00, 0x00, 0x74, 0x65, 0x73, 0x74, 0x2e, 0x74, 0x78, 0x74, 0x50, 0x4b,
+                                  0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x36, 0x00, 0x00, 0x00,
+                                  0x2a, 0x00, 0x00, 0x00, 0x00, 0x00};
+    WCHAR path[MAX_PATH];
+    DWORD written;
+
+    if (!smoke_scratch_directory() || xxwidgets_widget_set_visible(g_window, 1) != XXWIDGETS_OK) return smoke_failed(__LINE__);
+    wsprintfW(path, L"%s\\sample.zip", g_smokeFolder);
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return smoke_failed(__LINE__);
+    int saved = WriteFile(file, sample, sizeof(sample), &written, NULL) && written == sizeof(sample);
+    CloseHandle(file);
+    if (!saved || !SetWindowTextW(native(g_path), path)) return smoke_failed(__LINE__);
+    do_open();
+    return g_loaded && g_typePath && xxwidgets_treeview_count(g_results) ? 0 : smoke_failed(__LINE__);
+}
+
+static int smoke_editor(void)
+{
+    static const char *source = "meta('format','LocalExample'); function detect(){"
+                                "if(Binary.isDeepScan()) _log('DeepFlag'); if(Binary.isVerbose()) _log('VerboseFlag');"
+                                "if(Binary.isHeuristicScan()) _log('HeuristicFlag');"
+                                "bDetected=true;sVersion='Version42';sOptions='LocalDetail';return result();}";
+    xx_scan_options before, after, settings = {0};
+    DBase *db;
+    XFileType type;
+    if (smoke_load_zip() || !gui_backend_debug_target(0, &db, &before, &type)) return smoke_failed(__LINE__);
+    for (int i = 0; i < 8; ++i) {
+        char *text = NULL;
+        settings.show_type = settings.deep_scan = (i & 1) != 0;
+        settings.show_version = settings.verbose = (i & 2) != 0;
+        settings.show_info = settings.heuristic_scan = (i & 4) != 0;
+        settings.recursive_scan = i >= 4;
+        settings.profiling = i % 3 == 0;
+        int ok = gui_backend_run_signature(g_typePath, 0, "ZIP/local.sg", source, &settings, &text);
+        int valid = ok && text && strstr(text, "LocalExample") && !!strstr(text, ": LocalExample") == settings.show_type &&
+                    !!strstr(text, "Version42") == settings.show_version && !!strstr(text, "LocalDetail") == settings.show_info &&
+                    !!strstr(text, "DeepFlag") == settings.deep_scan && !!strstr(text, "VerboseFlag") == settings.verbose &&
+                    !!strstr(text, "HeuristicFlag") == settings.heuristic_scan && !!strstr(text, " ms]") == settings.profiling;
+        if (!valid && text) smoke_write(text);
+        gui_backend_free(text);
+        if (!valid) return smoke_failed(__LINE__);
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (smoke_click_action(g_signaturesButton, 1) != XXWIDGETS_DIE_ACTION_SIGNATURES || !smoke_begin(L"Signatures", SMOKE_SIGNATURE_OPTIONS) ||
+            gui_tree_process(g_window) != NULL || !smoke_finish()) return smoke_failed(__LINE__);
+    }
+    if (!gui_backend_debug_target(0, &db, &after, &type) || before.deep_scan != after.deep_scan || before.verbose != after.verbose ||
+        before.heuristic_scan != after.heuristic_scan || before.profiling != after.profiling || before.show_type != after.show_type ||
+        before.show_version != after.show_version || before.show_info != after.show_info) return smoke_failed(__LINE__);
+    return 0;
+}
+
+static int smoke_demangle(void)
+{
+    xxwidgets_widget *button = xxwidgets_side_panel_control(g_side, XXWIDGETS_DIE_SIDE_DEMANGLE);
+    UINT_PTR timer;
+    xxwidgets_die_action_id action;
+    if (smoke_load_zip()) return smoke_failed(__LINE__);
+    size_t count = xxwidgets_treeview_count(g_results);
+    if (!button || smoke_shown(button)) return smoke_failed(__LINE__);
+    smoke_click_action(g_advanced, 1);
+    if (!smoke_shown(button) || !g_loaded || !g_typePath) return smoke_failed(__LINE__);
+    char *before = xx_str_create(g_typePath);
+    if (!before) return smoke_failed(__LINE__);
+    timer = SetTimer(NULL, 0, 50, smoke_try_demangle);
+    action = timer ? smoke_click_action(button, 1) : XXWIDGETS_DIE_ACTION_NONE;
+    if (timer) KillTimer(NULL, timer);
+    int ok = action == XXWIDGETS_DIE_ACTION_DEMANGLE && g_demangleChecked && g_loaded && g_typePath &&
+             !strcmp(before, g_typePath) && count == xxwidgets_treeview_count(g_results) && IsWindowEnabled(native(g_window));
+    xx_str_free(before);
+    return ok ? 0 : smoke_failed(__LINE__);
+}
+
+/* A small PE32+ with six section headers, as in an ordinary MSVC build.
+ * The file has no imports and is opened only as fixture data. */
+static int smoke_pe_information(void)
+{
+    static const char *sections[] = {".text", ".rdata", ".data", ".pdata", ".rsrc", ".reloc"};
+    unsigned char data[4096] = {0};
+    WCHAR path[MAX_PATH], shown[32];
+    DWORD written;
+    xxwidgets_format_panel *panel = xxwidgets_die_main_panel_format_panel(g_main);
+    xxwidgets_value_field *field = xxwidgets_format_panel_item_field(panel, XXWIDGETS_FORMAT_ITEM_PE_SECTIONS);
+    xxwidgets_widget *arrow = xxwidgets_value_field_control(field, XXWIDGETS_VALUE_FIELD_ARROW);
+    xxwidgets_widget *header = xxwidgets_format_panel_item_widget(panel, XXWIDGETS_FORMAT_ITEM_MAIN);
+    if (!smoke_scratch_directory() || xxwidgets_widget_set_visible(g_window, 1) != XXWIDGETS_OK) return smoke_failed(__LINE__);
+    smoke_put(data, 0, 0x5a4d, 2);
+    smoke_put(data, 0x3c, 0x80, 4);
+    smoke_put(data, 0x80, 0x4550, 4);
+    smoke_put(data, 0x84, 0x8664, 2);
+    smoke_put(data, 0x86, 6, 2);
+    smoke_put(data, 0x94, 240, 2);
+    smoke_put(data, 0x96, 0x22, 2);
+    smoke_put(data, 0x98, 0x20b, 2);
+    smoke_put(data, 0xa8, 0x1000, 4);
+    smoke_put(data, 0xac, 0x1000, 4);
+    smoke_put(data, 0xb0, UINT64_C(0x140000000), 8);
+    smoke_put(data, 0xb8, 0x1000, 4);
+    smoke_put(data, 0xbc, 0x200, 4);
+    smoke_put(data, 0xd0, 0x7000, 4);
+    smoke_put(data, 0xd4, 0x400, 4);
+    smoke_put(data, 0xdc, 3, 2);
+    smoke_put(data, 0x104, 16, 4);
+    for (unsigned i = 0; i < 6; ++i) {
+        size_t at = 0x188 + 40 * i;
+        memcpy(data + at, sections[i], strlen(sections[i]));
+        smoke_put(data, at + 8, 0x200, 4);
+        smoke_put(data, at + 12, 0x1000 * (i + 1), 4);
+        smoke_put(data, at + 16, 0x200, 4);
+        smoke_put(data, at + 20, 0x400 + 0x200 * i, 4);
+        smoke_put(data, at + 36, i ? 0x40000040 : 0x60000020, 4);
+    }
+    data[0x400] = 0xc3;
+    wsprintfW(path, L"%s\\six.exe", g_smokeFolder);
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return smoke_failed(__LINE__);
+    int saved = WriteFile(file, data, sizeof(data), &written, NULL) && written == sizeof(data);
+    CloseHandle(file);
+    if (!saved || !SetWindowTextW(native(g_path), path)) return smoke_failed(__LINE__);
+    do_open();
+    smoke_click_action(g_advanced, 1);
+    if (!g_loaded || !smoke_shown(arrow) || !smoke_shown(header) ||
+        !GetWindowTextW(native(xxwidgets_value_field_control(field, XXWIDGETS_VALUE_FIELD_VALUE)), shown, 32) ||
+        lstrcmpW(shown, L"0006")) return smoke_failed(__LINE__);
+    for (int step = 0; step < 3; ++step) {
+        if (!smoke_begin(L"File Information", SMOKE_FILE_INFORMATION)) return smoke_failed(__LINE__);
+        g_smokeExpect = step == 0 ? L"VirtualAddress" : step == 1 ? L"NumberOfSections" : L"e_magic";
+        g_smokeSectionRows = 0;
+        if (!step) smoke_click_action(arrow, 1);
+        else if (step == 1) smoke_click_action(header, 1);
+        else run_pending(smoke_shortcut('I', 1, 0));
+        if (!smoke_finish() || g_smokeSectionRows != 6) return smoke_failed(__LINE__);
+    }
+    return 0;
+}
+
+enum startup_mode { STARTUP_NORMAL, STARTUP_SMOKE, STARTUP_SMOKE_GZIP, STARTUP_SMOKE_DEMANGLE, STARTUP_SMOKE_EDITOR, STARTUP_SMOKE_PE_INFO, STARTUP_VERSION };
+
+static int run_smoke(enum startup_mode mode)
+{
+    int result;
+    switch (mode) {
+        case STARTUP_SMOKE_PE_INFO: result = smoke_pe_information(); break;
+        case STARTUP_SMOKE_EDITOR: result = smoke_editor(); break;
+        case STARTUP_SMOKE_DEMANGLE: result = smoke_demangle(); break;
+        case STARTUP_SMOKE_GZIP: result = run_gzip_smoke(); break;
+        default: result = run_smoke_steps(); break;
+    }
     smoke_scratch_remove();
     return result;
 }
-
-enum startup_mode { STARTUP_NORMAL, STARTUP_SMOKE, STARTUP_SMOKE_GZIP, STARTUP_VERSION };
 
 static enum startup_mode startup_mode_requested(void)
 {
@@ -4351,6 +4609,9 @@ static enum startup_mode startup_mode_requested(void)
         }
         if (!lstrcmpW(args[i], L"--smoke-test")) mode = STARTUP_SMOKE;
         if (!lstrcmpW(args[i], L"--smoke-gzip")) mode = STARTUP_SMOKE_GZIP;
+        if (!lstrcmpW(args[i], L"--smoke-editor")) mode = STARTUP_SMOKE_EDITOR;
+        if (!lstrcmpW(args[i], L"--smoke-demangle")) mode = STARTUP_SMOKE_DEMANGLE;
+        if (!lstrcmpW(args[i], L"--smoke-pe-info")) mode = STARTUP_SMOKE_PE_INFO;
     }
     LocalFree(args);
     return mode;
@@ -4587,7 +4848,7 @@ int gui_run(void)
     xxwidgets_rect bounds = {8, 4, 100, 27};
     xxwidgets_status status;
     enum startup_mode mode = startup_mode_requested();
-    int result = 0, smoke = mode == STARTUP_SMOKE || mode == STARTUP_SMOKE_GZIP;
+    int result = 0, smoke = mode == STARTUP_SMOKE || mode == STARTUP_SMOKE_GZIP || mode == STARTUP_SMOKE_DEMANGLE || mode == STARTUP_SMOKE_EDITOR || mode == STARTUP_SMOKE_PE_INFO;
     WCHAR title[160], ready[512];
     WCHAR *base;
     const char *startup_error = NULL;
@@ -4699,7 +4960,7 @@ int gui_run(void)
         }
     }
     if (smoke) {
-        result = run_smoke(mode == STARTUP_SMOKE_GZIP);
+        result = run_smoke(mode);
         goto finish;
     }
     if (g_settingsSmoke) {

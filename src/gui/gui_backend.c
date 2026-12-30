@@ -30,6 +30,7 @@
  * This translation unit deliberately does NOT include <windows.h>: it speaks to
  * the engine only. main_gui.c is the half that speaks Win32. */
 
+#include <xxdatastructs/xxdatastructs.h>
 #include "gui_backend.h"
 #include "gui_result_tree.h"
 
@@ -89,6 +90,57 @@ static char *g_pExcludeTags = NULL;
 static char *g_info_path = NULL;
 static gui_backend_scan_preferences g_scan_preferences = {0, 0, 1, 0, "die"};
 static uint64_t g_options_generation = 1, g_database_generation = 1;
+typedef struct scan_timings {
+    gui_backend_timing *rows;
+    size_t count, capacity;
+    int failed;
+} scan_timings;
+
+void gui_backend_free_timings(gui_backend_timing *rows, size_t count)
+{
+    size_t i;
+    for (i = 0; i < count; ++i) xx_rt_free(rows[i].script);
+    xx_rt_free(rows);
+}
+
+static void collect_timing(void *user, const char *script, int64_t duration_ms)
+{
+    scan_timings *timings = user;
+    char *name;
+    if (timings->failed) return;
+    if (timings->count == timings->capacity) {
+        size_t capacity = timings->capacity ? timings->capacity * 2 : 32;
+        gui_backend_timing *rows;
+        if (capacity < timings->capacity || capacity > SIZE_MAX / sizeof(*rows)) goto failed;
+        rows = xx_rt_realloc(timings->rows, capacity * sizeof(*rows));
+        if (!rows) goto failed;
+        timings->rows = rows;
+        timings->capacity = capacity;
+    }
+    name = cdie_strdup(script);
+    if (!name) goto failed;
+    timings->rows[timings->count++] = (gui_backend_timing){name, duration_ms};
+    return;
+failed:
+    timings->failed = 1;
+}
+
+/* Neither clearing the cache nor reloading a database can invalidate rows
+ * already handed to a window. Only publish complete snapshots. */
+static int copy_timings(scan_timings *copy, const scan_timings *source)
+{
+    size_t i;
+    for (i = 0; i < source->count; ++i) {
+        collect_timing(copy, source->rows[i].script, source->rows[i].duration_ms);
+        if (copy->failed) {
+            gui_backend_free_timings(copy->rows, copy->count);
+            *copy = (scan_timings){0};
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static xx_mutex_t *g_cache_lock;
 static struct {
     char *path;
@@ -97,6 +149,7 @@ static struct {
     int type_id, valid;
     uint64_t options_generation, database_generation, hits, misses;
     xx_scan_result result;
+    scan_timings timings;
 } g_cache;
 
 void gui_backend_clear_cache(void)
@@ -105,6 +158,8 @@ void gui_backend_clear_cache(void)
     xx_rt_free(g_cache.path);
     g_cache.path = NULL;
     xx_scan_result_free(&g_cache.result);
+    gui_backend_free_timings(g_cache.timings.rows, g_cache.timings.count);
+    g_cache.timings = (scan_timings){0};
     g_cache.valid = 0;
     if (g_cache_lock) xx_mutex_unlock(g_cache_lock);
 }
@@ -180,6 +235,7 @@ int gui_backend_init(void)
     }
 
     cdie_raise_file_memory_limit();
+    if (!xx_datastructs_register()) return 0;
     xx_scan_options_init(&g_options);
     xx_rt_memset(&g_db, 0, sizeof(g_db));
 
@@ -797,26 +853,35 @@ failed:
     return 0;
 }
 
-static int cached_result(const char *path, int type_id, const uint8_t digest[XX_BLAKE2SP_DIGEST_SIZE], int64_t size, xx_scan_result *result)
+static int cached_result(const char *path, int type_id, const uint8_t digest[XX_BLAKE2SP_DIGEST_SIZE], int64_t size, xx_scan_result *result,
+                         scan_timings *timings)
 {
     int found = 0;
     if (!g_cache_lock) return 0;
     xx_mutex_lock(g_cache_lock);
     if (g_cache.valid && g_cache.type_id == type_id && g_cache.size == size && g_cache.options_generation == g_options_generation &&
-        g_cache.database_generation == g_database_generation && !xx_rt_strcmp(path, g_cache.path) && !xx_rt_memcmp(digest, g_cache.digest, XX_BLAKE2SP_DIGEST_SIZE))
+        g_cache.database_generation == g_database_generation && !xx_rt_strcmp(path, g_cache.path) && !xx_rt_memcmp(digest, g_cache.digest, XX_BLAKE2SP_DIGEST_SIZE)) {
         found = copy_scan_result(result, &g_cache.result);
+        if (found && !copy_timings(timings, &g_cache.timings)) {
+            xx_scan_result_free(result);
+            found = 0;
+        }
+    }
     if (found) ++g_cache.hits;
     else ++g_cache.misses;
     xx_mutex_unlock(g_cache_lock);
     return found;
 }
 
-static void save_cached_result(const char *path, int type_id, const uint8_t digest[XX_BLAKE2SP_DIGEST_SIZE], int64_t size, const xx_scan_result *result)
+static void save_cached_result(const char *path, int type_id, const uint8_t digest[XX_BLAKE2SP_DIGEST_SIZE], int64_t size, const xx_scan_result *result,
+                               const scan_timings *timings)
 {
+    scan_timings samples = {0};
     char *copy_path;
     xx_scan_result copy;
     if (!g_cache_lock || !(copy_path = cdie_strdup(path))) return;
-    if (!copy_scan_result(&copy, result)) {
+    if (!copy_scan_result(&copy, result) || !copy_timings(&samples, timings)) {
+        xx_scan_result_free(&copy);
         xx_rt_free(copy_path);
         return;
     }
@@ -824,6 +889,7 @@ static void save_cached_result(const char *path, int type_id, const uint8_t dige
     gui_backend_clear_cache();
     g_cache.path = copy_path;
     g_cache.result = copy;
+    g_cache.timings = samples;
     g_cache.type_id = type_id;
     g_cache.size = size;
     xx_rt_memcpy(g_cache.digest, digest, XX_BLAKE2SP_DIGEST_SIZE);
@@ -833,8 +899,9 @@ static void save_cached_result(const char *path, int type_id, const uint8_t dige
     xx_mutex_unlock(g_cache_lock);
 }
 
-static int scan_configured(const char *path, int type_id, xx_scan_options *options, xx_scan_result *result, xx_pd_struct *progress)
+static int scan_configured(const char *path, int type_id, xx_scan_options *options, xx_scan_result *result, xx_pd_struct *progress, scan_timings *timings)
 {
+    die_engine_options measurements = {collect_timing, timings};
     int ok;
     xx_scan_options effective = *options;
     long long started = xx_rt_clock_ms();
@@ -843,10 +910,15 @@ static int scan_configured(const char *path, int type_id, xx_scan_options *optio
      * recursive requests both resource and overlay child scans. */
     if (effective.recursive_scan) effective.overlay_scan = effective.resources_scan = true;
     effective.recursive_scan = false;
-    /* The low-level per-script profiler writes to stdout. A GUI scan instead
-     * publishes aggregate measured work in its Log, also for expanded scans. */
+    /* Keep the aggregate Log entry and use the per-scan callback for rows.
+     * The console trace must stay off even during expanded scans. */
     effective.profiling = false;
+    if (options->profiling && timings) effective.engine_options = &measurements;
     ok = die_engine_scan_file_type_pd(path, &g_db, &effective, (XFileType)type_id, result, progress);
+    if (ok && timings && timings->failed) {
+        xx_pd_set_error(progress, XXFC_ERR_OUT_OF_MEMORY, "Cannot store script timings");
+        return 0;
+    }
     if (ok && options->profiling) {
         char line[192];
         xx_rt_snprintf(line, sizeof(line), "[Profiling] Detect It Easy: %d detection records, %lld ms total scan time.", result->nCount, xx_rt_clock_ms() - started);
@@ -865,7 +937,8 @@ static int scan_results_impl(const char *pUtf8Path, int nTypeId, gui_backend_res
     uint8_t digest[XX_BLAKE2SP_DIGEST_SIZE];
     int64_t input_size = 0;
     int engine_type;
-    int identity_valid = 0, hit = 0;
+    int identity_valid = 0, hit = 0, cacheable = 0;
+    scan_timings timings = {0};
 
     if (ppResultText != NULL) {
         *ppResultText = NULL;
@@ -885,22 +958,15 @@ static int scan_results_impl(const char *pUtf8Path, int nTypeId, gui_backend_res
     if (g_scan_preferences.use_cache) {
         identity_valid = input_identity(pUtf8Path, digest, &input_size, pProgress);
         if (xx_pd_is_stopped(pProgress)) return 0;
-        if (identity_valid) hit = cached_result(pUtf8Path, nTypeId, digest, input_size, &result);
+        if (identity_valid) hit = cached_result(pUtf8Path, nTypeId, digest, input_size, &result, &timings);
     }
-    if (!hit && !scan_configured(pUtf8Path, engine_type, &options, &result, pProgress)) {
-        xx_scan_result_free(&result);
-        return 0;
-    }
+    if (!hit && !scan_configured(pUtf8Path, engine_type, &options, &result, pProgress, pInfo || identity_valid ? &timings : NULL)) goto scan_failed;
     if (!hit && identity_valid && !xx_pd_is_stopped(pProgress)) {
         uint8_t after[XX_BLAKE2SP_DIGEST_SIZE];
         int64_t after_size = 0;
-        if (input_identity(pUtf8Path, after, &after_size, pProgress) && input_size == after_size && !xx_rt_memcmp(digest, after, sizeof(digest)))
-            save_cached_result(pUtf8Path, nTypeId, digest, input_size, &result);
+        cacheable = input_identity(pUtf8Path, after, &after_size, pProgress) && input_size == after_size && !xx_rt_memcmp(digest, after, sizeof(digest));
     }
-    if (xx_pd_is_stopped(pProgress)) {
-        xx_scan_result_free(&result);
-        return 0;
-    }
+    if (xx_pd_is_stopped(pProgress)) goto scan_failed;
 
     if (ppResultText != NULL) {
         pText = xx_scan_format_text(&result, &g_options);
@@ -909,18 +975,13 @@ static int scan_results_impl(const char *pUtf8Path, int nTypeId, gui_backend_res
     if (ppTypeName != NULL) {
         pTypeName = cdie_strdup(xft_to_string((XFileType)result.compatibility_file_type));
     }
-    if ((ppResultText && !pText) || (ppTypeName && !pTypeName)) {
-        xx_rt_free(pText);
-        xx_rt_free(pTypeName);
-        xx_scan_result_free(&result);
-        return 0;
-    }
+    if ((ppResultText && !pText) || (ppTypeName && !pTypeName)) goto scan_failed;
 
-    if (tree_fn && !gui_result_tree_emit(&result, g_options.hide_unknown, tree_fn, pUserData)) goto scan_allocation_failed;
+    if (tree_fn && !gui_result_tree_emit(&result, g_options.hide_unknown, tree_fn, pUserData)) goto scan_failed;
     if (pInfo) {
         describe_input(pUtf8Path, nTypeId, &result, pInfo);
         pInfo->log = join_errors(&result);
-        if (!pInfo->log) goto scan_allocation_failed;
+        if (!pInfo->log) goto scan_failed;
     }
 
     for (i = 0; pResultFn && i < result.nCount; ++i) {
@@ -933,13 +994,13 @@ static int scan_results_impl(const char *pUtf8Path, int nTypeId, gui_backend_res
         if (pRecord->is_unknown && g_options.hide_unknown) continue;
         pType = xx_scan_translate_type(pRecord->type ? pRecord->type : "");
         pMarker = pRecord->is_heuristic ? "(Heur) " : pRecord->is_aggressive_heuristic ? "(A-Heur) " : "";
-        if (!pType) goto scan_allocation_failed;
+        if (!pType) goto scan_failed;
         nMarkerLength = xx_rt_strlen(pMarker);
         nLength = nMarkerLength + xx_rt_strlen(pType) + 1;
         pDisplayType = (char *)xx_rt_malloc(nLength);
         if (!pDisplayType) {
             xx_rt_free(pType);
-            goto scan_allocation_failed;
+            goto scan_failed;
         }
         xx_rt_memcpy(pDisplayType, pMarker, nMarkerLength);
         xx_rt_memcpy(pDisplayType + nMarkerLength, pType, nLength - nMarkerLength);
@@ -948,12 +1009,24 @@ static int scan_results_impl(const char *pUtf8Path, int nTypeId, gui_backend_res
         xx_rt_free(pType);
     }
 
+    if (xx_pd_is_stopped(pProgress)) goto scan_failed;
+    if (cacheable) save_cached_result(pUtf8Path, nTypeId, digest, input_size, &result, &timings);
+    if (pInfo) {
+        pInfo->timings = timings.rows;
+        pInfo->timing_count = timings.count;
+        pInfo->profiling = options.profiling;
+    } else gui_backend_free_timings(timings.rows, timings.count);
     if (ppResultText) *ppResultText = pText;
     if (ppTypeName) *ppTypeName = pTypeName;
     xx_scan_result_free(&result);
     return 1;
 
-scan_allocation_failed:
+scan_failed:
+    gui_backend_free_timings(timings.rows, timings.count);
+    if (pInfo) {
+        xx_rt_free(pInfo->log);
+        xx_rt_memset(pInfo, 0, sizeof(*pInfo));
+    }
     xx_rt_free(pText);
     xx_rt_free(pTypeName);
     xx_scan_result_free(&result);
@@ -1020,7 +1093,7 @@ static void append_log(const char *text, void *user)
     xx_buf_append_str((xx_buf_t *)user, text);
 }
 
-int gui_backend_run_signature(const char *path, int type_id, const char *signature, const char *source, char **text)
+int gui_backend_run_signature(const char *path, int type_id, const char *signature, const char *source, const xx_scan_options *settings, char **text)
 {
     xx_scan_options options;
     xx_scan_result result;
@@ -1041,7 +1114,17 @@ int gui_backend_run_signature(const char *path, int type_id, const char *signatu
     config.signature_source = source;
     config.signature_name = signature;
     debug_options(&options);
-    ok = die_engine_scan_file_type_debug_pd(path, &g_db, &options, (XFileType)type_id, &result, NULL, &config);
+    if (settings) {
+        options.recursive_scan = settings->recursive_scan;
+        options.deep_scan = settings->deep_scan;
+        options.heuristic_scan = settings->heuristic_scan;
+        options.verbose = settings->verbose;
+        options.profiling = settings->profiling;
+        options.show_type = settings->show_type;
+        options.show_version = settings->show_version;
+        options.show_info = settings->show_info;
+    }
+    ok = die_engine_run_edited(path, &g_db, &options, (XFileType)type_id, &result, &config);
     detected = ok ? xx_scan_format_text(&result, &options) : NULL;
     if (detected) {
         xx_buf_append_str(&out, detected);
@@ -1208,7 +1291,7 @@ int gui_backend_scan_detections(const char *path, unsigned int flags, unsigned i
     options.aggressive_scan = (flags & 8u) != 0;
     options.hide_unknown = (flags & 16u) != 0;
     options.use_custom_database = (databases & GUI_SCAN_DATABASE_CUSTOM) != 0;
-    if (!scan_configured(path, XFT_UNKNOWN, &options, &result, NULL)) {
+    if (!scan_configured(path, XFT_UNKNOWN, &options, &result, NULL, NULL)) {
         xx_scan_result_free(&result);
         return 0;
     }
@@ -2066,6 +2149,7 @@ void gui_backend_shutdown(void)
         g_options.exclude_tags = NULL;
         xx_scan_options_free(&g_options);
         xx_rt_memset(&g_db, 0, sizeof(g_db));
+        xx_datastructs_shutdown();
         g_bInited = 0;
         g_bMainLoaded = 0;
     }

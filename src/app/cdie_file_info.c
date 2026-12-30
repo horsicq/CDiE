@@ -427,10 +427,9 @@ static int walk_fat(info_walk *walk, xx_io_device *device, const info_fat *fat)
     return 1;
 }
 
-/* cdie builds xxfclib without the DataStructs stream (no xxdatastructs):
- * File Information then lists no PE/ELF/Mach-O structures, only the file row
- * and, for a fat Mach-O, the fat table. */
-#if XXFC_ENABLE_STREAM_DATASTRUCTS
+/* Only the desktop front end links and registers the provider. The
+ * console can share its engine without registering that provider. */
+#if XXFC_ENABLE_STREAM_DATASTRUCTS && defined(CDIE_HAVE_DATASTRUCTS)
 #define INFO_DATA_STRUCTS 1
 #else
 #define INFO_DATA_STRUCTS 0

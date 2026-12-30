@@ -27,5 +27,10 @@
 
 /* The lowest icon id is the executable icon Explorer shows. */
 #define IDI_CDIE 1
+#define IDD_DEMANGLE 110
+#define IDC_SYMBOL_LABEL 111
+#define IDC_SYMBOL 112
+#define IDC_RESULT_LABEL 113
+#define IDC_DEMANGLED 114
 
 #endif /* CDIE_GUI_RESOURCE_H */

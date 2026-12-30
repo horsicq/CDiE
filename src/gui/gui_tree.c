@@ -57,7 +57,8 @@ enum {
     PENDING_MARK,
     PENDING_SIGNATURES,
     PENDING_DIRECTORY,
-    PENDING_LOG
+    PENDING_LOG,
+    PENDING_TIMINGS
 };
 
 /* The rows of the tree on screen, the last scan's file and log, and what a
@@ -70,7 +71,25 @@ static struct {
     xxwidgets_scan_panel *panel;
     size_t pending_node;
     int pending_mark, pending;
-} g_marks = {{0}, NULL, NULL, 0, NULL, NULL, 0, -1, PENDING_NONE};
+    gui_backend_timing *timings;
+    size_t timing_count;
+    int completed, profiling;
+} g_marks = {.pending_mark = -1};
+
+/* Keep the completed scan's own profiling state. Changing preferences only
+ * affects the next scan. The worker and cache do not borrow these rows. */
+static void remember_timings(gui_backend_scan_info *info)
+{
+    gui_backend_free_timings(g_marks.timings, g_marks.timing_count);
+    g_marks.completed = info != NULL;
+    g_marks.profiling = info && info->profiling;
+    g_marks.timings = info ? info->timings : NULL;
+    g_marks.timing_count = info ? info->timing_count : 0;
+    if (info) {
+        info->timings = NULL;
+        info->timing_count = 0;
+    }
+}
 
 static void free_rows(tree_buffer *rows)
 {
@@ -274,6 +293,7 @@ int gui_tree_scan(xxwidgets_widget *owner, xxwidgets_scan_panel *panel, const ch
         char *copy = copy_text(path);
         /* The new tree is visible even if installing its marks fails. */
         gui_tree_reset();
+        remember_timings(&job.info);
         if (copy && xxwidgets_treeview_set_marks(tree, labels, MARK_COUNT, job.buffer.marks, job.buffer.count) == XXWIDGETS_OK) {
             g_marks.rows = job.buffer;
             memset(&job.buffer, 0, sizeof(job.buffer));
@@ -291,11 +311,13 @@ int gui_tree_scan(xxwidgets_widget *owner, xxwidgets_scan_panel *panel, const ch
     gui_backend_free(job.report);
     gui_backend_free(job.type);
     gui_backend_free(job.info.log);
+    gui_backend_free_timings(job.info.timings, job.info.timing_count);
     return ok;
 }
 
 void gui_tree_reset(void)
 {
+    remember_timings(NULL);
     free_rows(&g_marks.rows);
     free(g_marks.path);
     free(g_marks.log);
@@ -319,7 +341,8 @@ int gui_tree_event(xxwidgets_scan_panel *panel, const xxwidgets_event *event)
     static const struct {
         xxwidgets_scan_panel_control_id control;
         int pending;
-    } buttons[] = {{XXWIDGETS_SCAN_PANEL_SIGNATURES, PENDING_SIGNATURES}, {XXWIDGETS_SCAN_PANEL_DIRECTORY, PENDING_DIRECTORY}, {XXWIDGETS_SCAN_PANEL_LOG, PENDING_LOG}};
+    } buttons[] = {{XXWIDGETS_SCAN_PANEL_SIGNATURES, PENDING_SIGNATURES}, {XXWIDGETS_SCAN_PANEL_DIRECTORY, PENDING_DIRECTORY},
+                   {XXWIDGETS_SCAN_PANEL_LOG, PENDING_LOG}, {XXWIDGETS_SCAN_PANEL_ELAPSED, PENDING_TIMINGS}};
     size_t i;
     if (!event || event->type != XXWIDGETS_EVENT_CLICK || !tree) return 0;
     for (i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i)
@@ -342,6 +365,7 @@ int gui_tree_event(xxwidgets_scan_panel *panel, const xxwidgets_event *event)
 typedef struct run_target {
     const char *path;
     int type_id;
+    xx_scan_options settings;
 } run_target;
 
 /* The signature editor's Run, for the signature at path: its result text
@@ -351,7 +375,7 @@ static xxwidgets_status run_edited(const char *source, const char *path, char **
     const run_target *target = user;
     char *text = NULL;
     int ok = 0;
-    if (target->path) ok = gui_backend_run_signature(target->path, target->type_id, path, source, &text);
+    if (target->path) ok = gui_backend_run_signature(target->path, target->type_id, path, source, &target->settings, &text);
     *result = copy_text(!target->path     ? CDIE_TR("Scan a file first: Run executes the signature on it.")
                         : text && text[0] ? text
                         : ok              ? CDIE_TR("Nothing detected.")
@@ -381,6 +405,14 @@ static xxwidgets_status debug_edited(xxwidgets_widget *owner, const char *source
     if (!gui_backend_debug_target(target->type_id, &config.database, &options, &config.file_type)) return XXWIDGETS_INVALID_ARGUMENT;
     if (!state) (void)xxwidgets_die_signature_debugger_state_create(&state);
     config.input_path = target->path;
+    /* The step debugger remains single-input. */
+    options.deep_scan = target->settings.deep_scan;
+    options.verbose = target->settings.verbose;
+    options.heuristic_scan = target->settings.heuristic_scan;
+    options.profiling = target->settings.profiling;
+    options.show_type = target->settings.show_type;
+    options.show_version = target->settings.show_version;
+    options.show_info = target->settings.show_info;
     config.options = &options;
     status = xxwidgets_die_signature_debug_die_engine_create(&config, &engine);
     if (status != XXWIDGETS_OK) return status;
@@ -414,7 +446,10 @@ static xxwidgets_status signatures_window(xxwidgets_widget *owner, const char *s
     int count = gui_backend_signature_count(), i;
     size_t selected = 0;
     const char **names;
-    run_target target = {g_marks.path, g_marks.type_id};
+    run_target target = {g_marks.path, g_marks.type_id, {0}};
+    /* Match the Qt editor defaults for every new window. */
+    target.settings.deep_scan = target.settings.verbose = target.settings.heuristic_scan = true;
+    target.settings.profiling = target.settings.show_type = target.settings.show_version = target.settings.show_info = true;
     xxwidgets_status status;
     if (count <= 0) return XXWIDGETS_UNAVAILABLE;
     names = malloc((size_t)count * sizeof(*names));
@@ -427,7 +462,7 @@ static xxwidgets_status signatures_window(xxwidgets_widget *owner, const char *s
         }
         if (signature && path && !strcmp(path, signature)) selected = (size_t)i;
     }
-    status = xxwidgets_die_signatures_dialog_debug(owner, CDIE_TR("Signatures"), names, (size_t)count, selected, load_signature, run_edited, debug_edited, &target);
+    status = xxwidgets_die_signatures_dialog_options(owner, CDIE_TR("Signatures"), names, (size_t)count, selected, load_signature, run_edited, debug_edited, &target.settings, &target);
     free(names);
     return status;
 }
@@ -506,6 +541,25 @@ static const char *window_failed(char *message, size_t capacity, const char *win
     return message;
 }
 
+static xxwidgets_status timings_window(xxwidgets_widget *owner)
+{
+    const char *title = CDIE_TR("Signature timings");
+    if (!g_marks.completed)
+        return xxwidgets_text_dialog(owner, title, CDIE_TR("Run a scan with Profiling enabled in Options > Scan to see signature timings."));
+    if (!g_marks.profiling)
+        return xxwidgets_text_dialog(owner, title, CDIE_TR("Profiling was disabled. Enable Profiling in Options > Scan and scan again."));
+    if (g_marks.timing_count > SIZE_MAX / sizeof(xxwidgets_scan_timing)) return XXWIDGETS_OUT_OF_MEMORY;
+    xxwidgets_scan_timing *rows = g_marks.timing_count ? malloc(g_marks.timing_count * sizeof(*rows)) : NULL;
+    if (g_marks.timing_count && !rows) return XXWIDGETS_OUT_OF_MEMORY;
+    for (size_t i = 0; i < g_marks.timing_count; ++i) {
+        rows[i].script = g_marks.timings[i].script;
+        rows[i].duration_ms = g_marks.timings[i].duration_ms;
+    }
+    xxwidgets_status status = xxwidgets_scan_timings_dialog(owner, rows, g_marks.timing_count);
+    free(rows);
+    return status;
+}
+
 const char *gui_tree_process(xxwidgets_widget *owner)
 {
     static char message[512];
@@ -513,6 +567,7 @@ const char *gui_tree_process(xxwidgets_widget *owner)
     int mark = g_marks.pending_mark, pending = g_marks.pending;
     xxwidgets_status status;
     g_marks.pending = PENDING_NONE;
+    if (pending == PENDING_TIMINGS) return window_failed(message, sizeof(message), CDIE_TR("Signature timings"), timings_window(owner));
     if (pending == PENDING_SIGNATURES || pending == PENDING_DIRECTORY || pending == PENDING_LOG) {
         const char *window = pending == PENDING_SIGNATURES ? CDIE_TR("Signatures") : pending == PENDING_DIRECTORY ? CDIE_TR("Scan directory") : CDIE_TR("Log");
         if (pending == PENDING_SIGNATURES) status = signatures_window(owner, NULL);

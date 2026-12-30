@@ -252,12 +252,24 @@ typedef struct gui_backend_detection {
 /* detection is NULL on group rows (the file type, Overlay, Archive member...)
  * and is borrowed for the call. */
 typedef int (*gui_backend_tree_fn)(size_t parent, const char *text, const char *category, const gui_backend_detection *detection, void *user);
+typedef struct gui_backend_timing {
+    char *script;
+    long long duration_ms;
+} gui_backend_timing;
+
+void gui_backend_free_timings(gui_backend_timing *rows, size_t count);
+
 /* What DIE shows around the result tree: the format parser's view of the
  * scanned file (empty strings when it has none) and the engine's errors and
  * warnings, one per line ("" when there are none; free with gui_backend_free). */
 typedef struct gui_backend_scan_info {
     char endianness[16], mode[16], architecture[32], type[48];
     char *log;
+    /* Per-run measurements, in execution order. The caller owns even a
+     * cached copy and releases it with gui_backend_free_timings. */
+    gui_backend_timing *timings;
+    size_t timing_count;
+    int profiling;
 } gui_backend_scan_info;
 /* info may be NULL. */
 int gui_backend_scan_tree(const char *path, int type_id, gui_backend_tree_fn callback, void *user, char **report, char **type_name, gui_backend_scan_info *info,
@@ -281,7 +293,7 @@ char *gui_backend_signature_source(const char *signature);
  * signature. *text receives what it detected followed by its _log output and
  * errors (free with gui_backend_free). Returns 0 when the file cannot be
  * scanned; *text then says why when it can. */
-int gui_backend_run_signature(const char *path, int type_id, const char *signature, const char *source, char **text);
+int gui_backend_run_signature(const char *path, int type_id, const char *signature, const char *source, const xx_scan_options *settings, char **text);
 /* What a debugger needs to run that signature as gui_backend_run_signature
  * does: the loaded database (do not modify; valid until the databases change),
  * a borrowed copy of the options and the parser type. Returns 0 for a type

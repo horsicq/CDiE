@@ -395,13 +395,13 @@ static xxwidgets_status scan_create_common(xxwidgets_widget *dialog, xxwidgets_r
             if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(url, 0);
         }
         if (status == XXWIDGETS_OK)
-            status = control(page, XXWIDGETS_LABEL, CDIE_N_("Profiling: total scan duration and detection count in Log."), (xxwidgets_rect){b.x, b.y + 27, b.width, 1},
+            status = control(page, XXWIDGETS_LABEL, CDIE_N_("Profiling records each script's duration. Select Timings after a scan."), (xxwidgets_rect){b.x, b.y + 27, b.width, 1},
                              &page->notice);
         if (status == XXWIDGETS_OK)
             status = control(page, XXWIDGETS_LABEL, CDIE_N_("Empty folders use defaults. Open page only browses; Update database installs."),
                              (xxwidgets_rect){b.x, b.y + 28, b.width, 1}, NULL);
     } else if (status == XXWIDGETS_OK)
-        status = control(page, XXWIDGETS_LABEL, CDIE_N_("Profiling: total scan duration and detection count in Log."), (xxwidgets_rect){b.x, b.y + 12, b.width, 1},
+        status = control(page, XXWIDGETS_LABEL, CDIE_N_("Profiling records each script's duration. Select Timings after a scan."), (xxwidgets_rect){b.x, b.y + 12, b.width, 1},
                          &page->notice);
     if (status == XXWIDGETS_OK) status = scan_fill(page, values, 0);
     if (status != XXWIDGETS_OK) {

@@ -21,12 +21,13 @@ int gui_tree_scan(xxwidgets_widget *owner, xxwidgets_scan_panel *panel, const ch
  * Endianness, Mode, Architecture and Type, the scan time and the Log, and
  * puts S and ? on result rows: S on rows found by a script, ? on every
  * detection. From the event callback, gui_tree_event takes a press of S, ?,
- * Signatures, Directory or Log in panel and returns 1; after
+ * Signatures, Directory, Log or Timings in panel and returns 1; after
  * xxwidgets_app_poll returns, gui_tree_process shows it modally over owner:
  * Signatures lists every loaded signature in the editor (S opens it on the
  * row's script) and Run executes the edited copy on the scanned file; ? shows
  * the bundled description, else a web search; Directory scans a folder with
- * the panel's flags; Log shows the engine's errors and warnings. Returns a
+ * the panel's flags; Log shows the engine's errors and warnings. Timings
+ * shows the last scan's per-script durations or explains how to record them. Returns a
  * line for the status bar, or NULL. Rows of a tree not filled by
  * gui_tree_scan do nothing. */
 int gui_tree_event(xxwidgets_scan_panel *panel, const xxwidgets_event *event);
