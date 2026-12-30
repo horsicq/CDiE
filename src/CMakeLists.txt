@@ -152,6 +152,7 @@ function(cdie_stage_frontend_resources target)
         COMMAND "${CMAKE_COMMAND}"
             "-DDATABASE_DIR=${CDIE_DATABASE_DIR}"
             "-DINFO_DIR=${CDIE_INFO_DIR}"
+            "-DSEARCH_SIGNATURES_DIR=${CDIE_SEARCH_SIGNATURES_DIR}"
             "-DRESOURCES_DIR=$<TARGET_FILE_DIR:${target}>"
             "-DCDIE_SOURCE_DIR=${_CDIE_SOURCE_DIR}"
             "-DCDISASM_DIR=${XXFC_CDISASM_DIR}"

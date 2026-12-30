@@ -73,6 +73,7 @@ static struct {
     int pending_mark, pending;
     gui_backend_timing *timings;
     size_t timing_count;
+    uint32_t engine_id;
     int completed, profiling;
 } g_marks = {.pending_mark = -1};
 
@@ -83,6 +84,7 @@ static void remember_timings(gui_backend_scan_info *info)
     gui_backend_free_timings(g_marks.timings, g_marks.timing_count);
     g_marks.completed = info != NULL;
     g_marks.profiling = info && info->profiling;
+    g_marks.engine_id = info ? info->engine_id : 0;
     g_marks.timings = info ? info->timings : NULL;
     g_marks.timing_count = info ? info->timing_count : 0;
     if (info) {
@@ -313,6 +315,11 @@ int gui_tree_scan(xxwidgets_widget *owner, xxwidgets_scan_panel *panel, const ch
     gui_backend_free(job.info.log);
     gui_backend_free_timings(job.info.timings, job.info.timing_count);
     return ok;
+}
+
+uint32_t gui_tree_last_engine_id(void)
+{
+    return g_marks.engine_id;
 }
 
 void gui_tree_reset(void)

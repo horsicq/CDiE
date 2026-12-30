@@ -148,7 +148,7 @@ int gui_backend_set_scan_modes(unsigned int modes);
  * built into this frontend. */
 typedef struct gui_backend_scan_preferences {
     int recursive, profiling, sort, use_cache;
-    char engine[16]; /* "die" */
+    char engine[16]; /* "auto", "die", or "nfd" when compiled */
 } gui_backend_scan_preferences;
 size_t gui_backend_engine_count(void);
 const char *gui_backend_engine_id(size_t index);
@@ -269,6 +269,7 @@ typedef struct gui_backend_scan_info {
      * cached copy and releases it with gui_backend_free_timings. */
     gui_backend_timing *timings;
     size_t timing_count;
+    uint32_t engine_id;
     int profiling;
 } gui_backend_scan_info;
 /* info may be NULL. */

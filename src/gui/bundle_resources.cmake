@@ -18,6 +18,12 @@ if(EXISTS "${CDISASM_DIR}/LICENSE")
         endif()
     endforeach()
 endif()
+# MultiSearch signature databases for the Advanced Signatures browser.
+if(SEARCH_SIGNATURES_DIR AND NOT SEARCH_SIGNATURES_DIR STREQUAL "NONE" AND IS_DIRECTORY "${SEARCH_SIGNATURES_DIR}")
+    file(COPY "${SEARCH_SIGNATURES_DIR}/" DESTINATION "${RESOURCES_DIR}/signatures"
+        FILES_MATCHING PATTERN "*.db")
+endif()
+
 # cdie has no extra database: a db_extra beside db is never bundled. file(COPY)
 # never deletes, so a build tree that bundled one before would still carry it
 # into a package; RESOURCES_DIR is build output, so the leftover is removed.

@@ -57,6 +57,7 @@ if(APPLE)
         COMMAND "${CMAKE_COMMAND}"
             "-DDATABASE_DIR=${CDIE_DATABASE_DIR}"
             "-DINFO_DIR=${CDIE_INFO_DIR}"
+            "-DSEARCH_SIGNATURES_DIR=${CDIE_SEARCH_SIGNATURES_DIR}"
             "-DRESOURCES_DIR=$<TARGET_BUNDLE_CONTENT_DIR:cdie_gui>/Resources"
             "-DCDIE_SOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}/../.."
             "-DCDISASM_DIR=${XXFC_CDISASM_DIR}"
@@ -96,7 +97,7 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/cdie_about_image.c"
     DEPENDS "${CMAKE_CURRENT_LIST_DIR}/images/about.png" "${CMAKE_CURRENT_LIST_DIR}/embed_file.cmake"
     VERBATIM)
 target_sources(cdie_gui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cdie_about_image.c" gui_about.c gui_update.c gui_options.c gui_settings.c gui_preferences.c gui_options_extra.c gui_frontend_preferences.c gui_tools.c gui_png.c gui_tree.c gui_result_tree.c gui_scan_options.c gui_shortcuts.c gui_shortcuts_user.c gui_window_size.c "${CDIE_XXWIDGETS_DIR}/src/xxwidgets_settings.c" gui_main_actions.c gui_format_rows.c gui_zip.c gui_file_information.c gui_entropy.c gui_hash.c gui_strings.c gui_strings_source.c gui_extractor.c gui_extractor_source.c gui_hex_view.c gui_disasm.c gui_memory_map.c gui_imports.c gui_exports.c gui_resources.c gui_symbols.c ../app/cdie_symbols.c ../app/cdie_resources.c ../app/cdie_exports.c ../app/cdie_imports.c ../app/cdie_memory_map.c ../app/cdie_disasm.c ../app/cdie_strings.c ../app/cdie_hash.c ../app/cdie_entropy.c ../app/cdie_file_info.c)
-target_sources(cdie_gui PRIVATE gui_file_search.c)
+target_sources(cdie_gui PRIVATE gui_file_search.c gui_signatures.c)
 target_include_directories(cdie_gui PRIVATE ${CMAKE_CURRENT_LIST_DIR}/..)
 if(TARGET xxwidgets::visualization)
     target_link_libraries(cdie_gui PRIVATE xxwidgets::visualization)
@@ -104,6 +105,10 @@ if(TARGET xxwidgets::visualization)
 endif()
 target_compile_definitions(cdie_gui PRIVATE CDIE_HAVE_DATASTRUCTS)
 target_link_libraries(cdie_gui PRIVATE xxfclib::die_engine xxdatastructs::xxdatastructs xxwidgets::xxwidgets cdie_ui_translation cdie_settings cdisasm::cdisasm)
+if(TARGET xxfclib::nfd_engine)
+    target_link_libraries(cdie_gui PRIVATE xxfclib::nfd_engine)
+    target_compile_definitions(cdie_gui PRIVATE CDIE_HAVE_NFD_ENGINE)
+endif()
 # Debugging a signature from the Signatures window (CDIE_HAVE_SIGNATURE_DEBUGGER).
 if(TARGET xxwidgets::signature_debugger_die_engine)
     target_link_libraries(cdie_gui PRIVATE xxwidgets::signature_debugger_die_engine)
@@ -179,6 +184,10 @@ if(CDIE_BUILD_TESTS AND UNIX AND NOT APPLE)
     target_include_directories(cdie_gtk_probe_objects PUBLIC ${CMAKE_CURRENT_LIST_DIR}/..)
     target_compile_definitions(cdie_gtk_probe_objects PRIVATE CDIE_HAVE_DATASTRUCTS)
     target_link_libraries(cdie_gtk_probe_objects PUBLIC xxfclib::die_engine xxdatastructs::xxdatastructs xxwidgets::xxwidgets cdie_ui_translation cdie_settings cdisasm::cdisasm PkgConfig::CDIE_GTK3 m)
+    if(TARGET xxfclib::nfd_engine)
+        target_link_libraries(cdie_gtk_probe_objects PUBLIC xxfclib::nfd_engine)
+        target_compile_definitions(cdie_gtk_probe_objects PRIVATE CDIE_HAVE_NFD_ENGINE)
+    endif()
     if(TARGET xxwidgets::visualization)
         target_link_libraries(cdie_gtk_probe_objects PUBLIC xxwidgets::visualization)
         target_compile_definitions(cdie_gtk_probe_objects PRIVATE CDIE_HAVE_VISUALIZATION)

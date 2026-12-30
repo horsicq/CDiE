@@ -9,6 +9,7 @@
 #include "gui_zip.h"
 #include "gui_file_information.h"
 #include "gui_file_search.h"
+#include "gui_signatures.h"
 #ifdef CDIE_HAVE_VISUALIZATION
 #include <xxwidgets/xxwidget_visualization.h>
 #endif
@@ -621,6 +622,7 @@ int gui_main_run_action(xxwidgets_widget *owner, xxwidgets_die_main_panel *panel
             else if (!path || !path[0]) report_error(owner, hooks, CDIE_TR("Choose a file"));
             else if (action->value == XXWIDGETS_DIE_TOOL_MIME) report_status(owner, hooks, CDIE_N_("MIME"), gui_mime_show(owner, path));
             else if (action->value == XXWIDGETS_DIE_TOOL_SEARCH) report_status(owner, hooks, CDIE_N_("Search"), gui_file_search_show(owner, path));
+            else if (action->value == XXWIDGETS_DIE_TOOL_SIGNATURES) report_status(owner, hooks, CDIE_N_("Signatures"), gui_signatures_show(owner, path));
 #ifdef CDIE_HAVE_VISUALIZATION
             else if (action->value == XXWIDGETS_DIE_TOOL_VISUALIZATION)
                 report_status(owner, hooks, CDIE_N_("Visualization"), xxwidget_visualization_dialog(owner, path));

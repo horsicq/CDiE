@@ -779,7 +779,11 @@ static void hook_settings_changed(void *user) { (void)user; save_settings(); }
  * include and exclude tag filters stay in the scan bar (Q3). */
 static int create_controls(void)
 {
-    if (xxwidgets_die_main_panel_create(g_window, XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS, &g_main) != XXWIDGETS_OK)
+    unsigned int flags = XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS;
+#ifdef CDIE_HAVE_NFD_ENGINE
+    flags |= XXWIDGETS_DIE_MAIN_PANEL_NFD_ENGINE;
+#endif
+    if (xxwidgets_die_main_panel_create(g_window, flags, &g_main) != XXWIDGETS_OK)
         return 0;
     g_panel = xxwidgets_die_main_panel_scan_panel(g_main);
     g_bar = xxwidgets_die_main_panel_file_name_bar(g_main);
@@ -2054,6 +2058,13 @@ int main(int argc, char **argv)
         ready();
         if (!settings_databases) queue_error(CDIE_TR("The saved signature folders cannot be loaded; the default ones are active."));
         else if (!settings_read) queue_error(CDIE_TR("Saved options cannot be read; the defaults are used."));
+        else if (gui_settings_unavailable_engine()) {
+            char warning[192];
+            cdie_translation_snprintf(warning, sizeof(warning),
+                                      CDIE_N_("The imported scan engine \"%s\" is not available in this version; Automatic will be used."),
+                                      gui_settings_unavailable_engine());
+            queue_error(warning);
+        }
         /* As on Windows and Linux, the window opens with what did load and a
          * message says what did not; only a smoke run stops. */
         if (options_status != XXWIDGETS_OK) report_ui_error("Apply saved options", options_status);

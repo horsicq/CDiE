@@ -88,4 +88,14 @@ char *cdie_find_database_dir(const char *pName);
  */
 char *cdie_translations_dir(void);
 
+/**
+ * @brief Copy a preference path, expanding a leading "$data" token.
+ *
+ * "$data", "$data/..." and "$data\\..." name the executable's data folder.
+ * On macOS an existing application-bundle Resources folder is used instead.
+ * Other paths, including names merely beginning with "$data", are unchanged.
+ * Release with xx_rt_free.
+ */
+char *cdie_expand_data_path(const char *pPath);
+
 #endif /* CDIE_PATHS_H */

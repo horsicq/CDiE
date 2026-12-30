@@ -53,7 +53,7 @@ enum setting_kind {
     SK_LANGUAGE,       /* cdie/Lang; View/Lang only where both programs agree */
     SK_LAST_DIRECTORY, /* empty while saving the last directory is off */
     SK_RECENT,         /* import Detect It Easy's list until cdie has its own history */
-    SK_ENGINE,         /* unavailable engines resolve to die; the stored value is kept */
+    SK_ENGINE,         /* unavailable engines resolve to auto; the stored value is kept */
     SK_FONT,           /* QFont::toString; index 0-3 font roles, 4 Hex, 5 Disasm */
     SK_COLOR,          /* "#rrggbb|#rrggbb"; group 0 scan, 2 disassembly */
     SK_PLAIN_COLOR,    /* cdie-only decimal half; group 0 scan, 1 dark scan, 2 disassembly */
@@ -109,6 +109,7 @@ static setting_spec specs[SPEC_CAPACITY];
 static size_t spec_count;
 static gui_options_values defaults;
 static settings_snapshot *snapshots;
+static char unavailable_engine[16];
 
 static const char *const scan_color_names[XX_SCAN_COLOR_COUNT] = {
     "Unknown",     "Installer", "Sfx",      "Archive",       "Protection",    "Petool",   "Apktool",       "Os",           "Vm",         "Platform",
@@ -948,7 +949,23 @@ static char *stored_canonical(const xx_settings *store, const setting_spec *spec
             if (value->type == XX_SETTINGS_VALUE_STRING_LIST) return recent_from_list(value->data.list.items, value->data.list.count);
             if (value->type == XX_SETTINGS_VALUE_STRING) return recent_from_variant(value->data.buffer.data, value->data.buffer.size);
             return NULL;
-        case SK_ENGINE: text = value_text(value, &size); return text ? text_dup("die") : NULL;
+        case SK_ENGINE: {
+            size_t i;
+            text = value_text(value, &size);
+            if (!text || size >= sizeof(unavailable_engine)) return NULL;
+            for (i = 0; i < gui_backend_engine_count(); ++i)
+                if (same_text(text, size, gui_backend_engine_id(i), 0)) return text_dup(gui_backend_engine_id(i));
+            if (same_text(text, size, "peid", 0) || same_text(text, size, "yara", 0)
+#ifndef CDIE_HAVE_NFD_ENGINE
+                || same_text(text, size, "nfd", 0)
+#endif
+            ) {
+                memcpy(unavailable_engine, text, size);
+                unavailable_engine[size] = 0;
+                return text_dup("auto");
+            }
+            return NULL;
+        }
         case SK_FONT: {
             xxwidgets_font font;
             text_fields fields;
@@ -1035,7 +1052,7 @@ static char *describe(const setting_spec *spec, const gui_options_values *values
         case SK_LAST_DIRECTORY:
             return values->file.save_last_directory ? text_copy((const char *)member, bounded_length((const char *)member, spec->capacity)) : text_dup("");
         case SK_RECENT: return values->file.save_recent_files ? text_copy((const char *)member, bounded_length((const char *)member, spec->capacity)) : text_dup("");
-        case SK_ENGINE: return text_dup("die");
+        case SK_ENGINE: return text_copy(values->scan.engine, bounded_length(values->scan.engine, sizeof(values->scan.engine)));
         case SK_FONT: return font_text(values_font(source, spec->index));
         case SK_COLOR: return color_text(*values_color(source, spec, 0), *values_color(source, spec, 1));
         case SK_PLAIN_COLOR: return number_text(*values_color(source, spec, spec->part));
@@ -1260,6 +1277,11 @@ static void migrate_legacy(xx_settings *store, const char *directory)
             /* A buffer size moves as it was stored, not as cdie clamps it, so
              * Detect It Easy reads what it would have read there. */
             if (specs[i].kind == SK_BUFFER) text = value_uint(xx_settings_get(legacy, specs[i].key), &number) ? number_text(number) : NULL;
+            else if (specs[i].kind == SK_ENGINE) {
+                size_t engine_size;
+                const char *engine = value_text(xx_settings_get(legacy, specs[i].key), &engine_size);
+                text = engine && engine_size < specs[i].capacity ? text_copy(engine, engine_size) : NULL;
+            }
             else text = stored_canonical(legacy, &specs[i], 1, NULL);
             if (text && specs[i].kind == SK_FONT) {
                 /* Older versions stored every font; a default one leaves Detect It Easy its own. */
@@ -1329,6 +1351,11 @@ void gui_settings_close(xx_settings *store)
     xx_settings_destroy(store);
 }
 
+const char *gui_settings_unavailable_engine(void)
+{
+    return unavailable_engine[0] ? unavailable_engine : NULL;
+}
+
 int gui_settings_load(xx_settings *store, gui_options_values *values, gui_options_page_id *page)
 {
     gui_backend_optimization_options optimization;
@@ -1336,6 +1363,7 @@ int gui_settings_load(xx_settings *store, gui_options_values *values, gui_option
     settings_now now;
     size_t i;
     int databases_ok = 1;
+    unavailable_engine[0] = 0;
     if (!store || !values || !page || !specs_ready()) return 0;
     memset(&load, 0, sizeof(load));
     load.page = page;

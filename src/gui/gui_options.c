@@ -2,6 +2,7 @@
 #include "gui_options.h"
 #include "gui_options_extra.h"
 #include "gui_backend.h"
+#include "app/cdie_paths.h"
 #include "app/cdie_translation.h"
 #include <xxfclib/rt/xx_rt.h>
 #include <xxfclib/fs/xx_fs.h>
@@ -25,16 +26,20 @@ gui_options_page_id gui_options_browse_page(void)
 }
 const char *gui_options_browse_title(gui_options_page_id page)
 {
-    return page == GUI_OPTIONS_INFO ? CDIE_TR("Select the info database folder") : CDIE_TR("Select the database folder");
+    return page == GUI_OPTIONS_INFO ? CDIE_TR("Select the info database folder")
+           : page == GUI_OPTIONS_SIGNATURES ? CDIE_TR("Select the search-signatures folder")
+                                            : CDIE_TR("Select the database folder");
 }
 char *gui_options_browse_start(gui_options_page_id page, const char *initial)
 {
     /* An empty signature slot is the default database: start where it was found. */
     const char *source = initial && initial[0] ? initial : page == GUI_OPTIONS_SCAN && gui_backend_main_db_path()[0] ? gui_backend_main_db_path() : NULL;
-    size_t length = source ? strlen(source) : 0;
-    char *start = length ? malloc(length + 1) : NULL;
+    char *start, *expanded = source ? cdie_expand_data_path(source) : NULL;
+    if (source && !expanded) return NULL;
+    start = expanded ? malloc(strlen(expanded) + 1) : NULL;
+    if (expanded) memcpy(start, expanded, strlen(expanded) + 1);
+    xx_rt_free(expanded);
     if (!start) return NULL;
-    memcpy(start, source, length + 1);
     while (start[0] && !xx_fs_is_dir(start)) {
         char *cut = strrchr(start, '/');
 #ifdef _WIN32

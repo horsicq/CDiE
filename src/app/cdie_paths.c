@@ -31,6 +31,7 @@
 #include <xxfclib/fs/xx_fs.h>
 #include <xxfclib/rt/xx_rt.h>
 #include <xxfclib/strings/xx_string.h>
+#include <string.h>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -61,7 +62,37 @@ static char *cdie_paths_join(const char *pLeft, const char *pRight)
     return pResult;
 }
 
-/* An environment variable as UTF-8, or NULL when unset or empty. */
+/* Expand the preference token at the start of a path. Ordinary paths are
+ * copied unchanged, so the caller has one ownership rule. */
+char *cdie_expand_data_path(const char *pPath)
+{
+    char *pAppDir, *pBase, *pResult;
+    const char *pRest;
+
+    if (!pPath) return NULL;
+    if (strncmp(pPath, "$data", 5) || (pPath[5] && pPath[5] != '/' && pPath[5] != '\\')) return cdie_strdup(pPath);
+    pAppDir = cdie_app_dir();
+    if (!pAppDir) return NULL;
+    pBase = pAppDir;
+#if defined(__APPLE__)
+    {
+        char *pResources = cdie_paths_join(pAppDir, "../Resources");
+        if (pResources && xx_fs_is_dir(pResources)) {
+            xx_rt_free(pAppDir);
+            pBase = pResources;
+        } else {
+            xx_rt_free(pResources);
+        }
+    }
+#endif
+    pRest = pPath + 5;
+    if (*pRest) ++pRest;
+    pResult = *pRest ? cdie_paths_join(pBase, pRest) : cdie_strdup(pBase);
+    xx_rt_free(pBase);
+    return pResult;
+}
+
+
 static char *cdie_paths_getenv(const char *pName)
 {
 #if defined(_WIN32)

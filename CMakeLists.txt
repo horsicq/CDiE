@@ -365,6 +365,9 @@ if(NOT CDIE_DATABASE_DIR)
     endif()
 endif()
 
+set(CDIE_SEARCH_SIGNATURES_DIR "${CMAKE_CURRENT_LIST_DIR}/../_mylibs/signatures/signatures" CACHE PATH
+    "Directory holding generic and architecture-specific MultiSearch .db files; NONE disables packaging")
+
 # Descriptions the result tree's "?" button shows (XInfoDB info/html/<name>.html).
 set(CDIE_INFO_DIR "" CACHE PATH "Directory holding html/ with detection descriptions (XInfoDB info)")
 if(NOT CDIE_INFO_DIR)
@@ -541,6 +544,13 @@ if(CDIE_DATABASE_DIR AND (NOT CDIE_DATABASE_DIR STREQUAL "NONE") AND EXISTS "${C
     endif()
 else()
     message(STATUS "cdie: no signature database packaged (set CDIE_DATABASE_DIR to bundle one)")
+endif()
+
+# Advanced Signatures reads generic and architecture-specific MultiSearch files
+# from $data/signatures. The macOS bundle carries them in Resources instead.
+if(NOT APPLE AND CDIE_SEARCH_SIGNATURES_DIR AND (NOT CDIE_SEARCH_SIGNATURES_DIR STREQUAL "NONE") AND IS_DIRECTORY "${CDIE_SEARCH_SIGNATURES_DIR}")
+    install(DIRECTORY "${CDIE_SEARCH_SIGNATURES_DIR}/" DESTINATION "${CDIE_DATABASE_DESTINATION}/signatures"
+        FILES_MATCHING PATTERN "*.db")
 endif()
 
 # The "?" descriptions sit beside the databases, where the frontends look

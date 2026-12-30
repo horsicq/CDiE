@@ -356,6 +356,9 @@ static void on_event(xxwidgets_app *app, const xxwidgets_event *event, void *use
 static int create_controls(tui_app *ui, const char *path)
 {
     unsigned int flags = XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS;
+#ifdef CDIE_HAVE_NFD_ENGINE
+    flags |= XXWIDGETS_DIE_MAIN_PANEL_NFD_ENGINE;
+#endif
     char *tags;
     xxwidgets_status s;
     /* The panel sizes the window (its minimum, then Qt's default size). */
@@ -745,6 +748,7 @@ static int smoke_update(tui_app *ui, const char *expected)
 static const char *load_settings(tui_app *ui, int memory_only)
 {
     gui_options_values values;
+    static char engine_warning[192];
     int stored = 1, databases = 1;
     xxwidgets_status status;
     ui->settings = gui_settings_open(memory_only, &stored);
@@ -764,6 +768,12 @@ static const char *load_settings(tui_app *ui, int memory_only)
     }
     if (!databases) return CDIE_TR("The saved signature folders cannot be loaded; the default ones are active.");
     if (!stored) return CDIE_TR("Saved options cannot be read; the defaults are used.");
+    if (gui_settings_unavailable_engine()) {
+        cdie_translation_snprintf(engine_warning, sizeof(engine_warning),
+                                  CDIE_N_("The imported scan engine \"%s\" is not available in this version; Automatic will be used."),
+                                  gui_settings_unavailable_engine());
+        return engine_warning;
+    }
     return NULL;
 }
 

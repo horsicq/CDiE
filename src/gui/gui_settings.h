@@ -35,6 +35,11 @@ void gui_settings_close(xx_settings *store);
  * stored database folders do not load; the defaults stay active then. */
 int gui_settings_load(xx_settings *store, gui_options_values *values, gui_options_page_id *page);
 
+/* The known engine ID imported by the last load but unavailable in this build,
+ * or NULL. The runtime selection is Automatic; an unchanged save preserves the
+ * original stored value so the Qt application can still use its preference. */
+const char *gui_settings_unavailable_engine(void);
+
 /* Records values, page and the backend state, then saves. After a
  * gui_settings_load of this store only settings that changed since are
  * written (compared with what the store holds, so a change kept by a failed

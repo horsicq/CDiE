@@ -56,6 +56,10 @@
 #include <xxfclib/formats/installer/ipa/xx_ipa.h>
 #include <xxfclib/formats/archive/rar/xx_rar.h>
 #include <xxfclib/data/xx_data.h>
+#include <xxfclib/list/xx_list.h>
+#ifdef CDIE_HAVE_NFD_ENGINE
+#include <xxfclib/nfd_engine/nfd_engine.h>
+#endif
 /* xx_format.h aliases fileType for database records. */
 #undef fileType
 #include <xxfclib/fs/xx_fs.h>
@@ -88,7 +92,7 @@ static const char *const g_dbNames[GUI_DB_COUNT] = {"db", "db_custom"};
 static char *g_pIncludeTags = NULL;
 static char *g_pExcludeTags = NULL;
 static char *g_info_path = NULL;
-static gui_backend_scan_preferences g_scan_preferences = {0, 0, 1, 0, "die"};
+static gui_backend_scan_preferences g_scan_preferences = {0, 0, 1, 0, "auto"};
 static uint64_t g_options_generation = 1, g_database_generation = 1;
 typedef struct scan_timings {
     gui_backend_timing *rows;
@@ -180,21 +184,33 @@ void gui_backend_cache_statistics(uint64_t *hits, uint64_t *misses)
 
 size_t gui_backend_engine_count(void)
 {
-    return 1;
+#ifdef CDIE_HAVE_NFD_ENGINE
+    return 3;
+#else
+    return 2;
+#endif
 }
 const char *gui_backend_engine_id(size_t index)
 {
-    return index == 0 ? "die" : NULL;
+    static const char *const ids[] = {"auto", "die", "nfd"};
+    return index < gui_backend_engine_count() ? ids[index] : NULL;
 }
 const char *gui_backend_engine_name(size_t index)
 {
-    return index == 0 ? "Detect It Easy" : NULL;
+    static const char *const names[] = {"Automatic", "Detect It Easy (DiE)", "Nauz File Detector (NFD)"};
+    return index < gui_backend_engine_count() ? names[index] : NULL;
 }
 
 static int valid_scan_preferences(const gui_backend_scan_preferences *p)
 {
-    return p && (p->recursive == 0 || p->recursive == 1) && (p->profiling == 0 || p->profiling == 1) && (p->sort == 0 || p->sort == 1) &&
-           (p->use_cache == 0 || p->use_cache == 1) && xx_rt_memchr(p->engine, 0, sizeof(p->engine)) && !xx_rt_strcmp(p->engine, "die");
+    size_t i;
+    int valid_engine = 0;
+    if (!p || (p->recursive != 0 && p->recursive != 1) || (p->profiling != 0 && p->profiling != 1) || (p->sort != 0 && p->sort != 1) ||
+        (p->use_cache != 0 && p->use_cache != 1) || !xx_rt_memchr(p->engine, 0, sizeof(p->engine)))
+        return 0;
+    for (i = 0; i < gui_backend_engine_count(); ++i)
+        if (!xx_rt_strcmp(p->engine, gui_backend_engine_id(i))) valid_engine = 1;
+    return valid_engine;
 }
 
 int gui_backend_get_scan_preferences(gui_backend_scan_preferences *preferences)
@@ -246,7 +262,7 @@ int gui_backend_init(void)
     g_options.heuristic_scan = 1;
     g_options.verbose = 1;
     g_options.overlay_scan = 1;
-    g_scan_preferences = (gui_backend_scan_preferences){0, 0, 1, 0, "die"};
+    g_scan_preferences = (gui_backend_scan_preferences){0, 0, 1, 0, "auto"};
     g_options.recursive_scan = false;
     g_cache_lock = xx_mutex_create();
     g_cache.hits = g_cache.misses = 0;
@@ -899,12 +915,80 @@ static void save_cached_result(const char *path, int type_id, const uint8_t dige
     xx_mutex_unlock(g_cache_lock);
 }
 
+#ifdef CDIE_HAVE_NFD_ENGINE
+static int automatic_native_type(const char *path, const xx_scan_options *options, xx_pd_struct *progress, xx_file_type_t *type)
+{
+    xx_io_device *device = xx_io_file_open(path, "rb");
+    xx_list_t *types;
+    size_t count;
+    int ok = 0;
+    if (!device) return 0;
+    types = xx_scan_detect_type_ex(device, options, progress, NULL);
+    count = types ? xx_list_count(types) : 0;
+    if (types && count) ok = xx_list_get(types, count - 1, type);
+    xx_list_destroy(types);
+    xx_io_close(device);
+    return ok;
+}
+
+static int automatic_uses_nfd(xx_file_type_t type)
+{
+    switch (type) {
+        case XX_FILE_TYPE_DEX:
+        case XX_FILE_TYPE_MACHO32:
+        case XX_FILE_TYPE_MACHO64:
+        case XX_FILE_TYPE_MACHOFAT:
+        case XX_FILE_TYPE_JAR:
+        case XX_FILE_TYPE_APK:
+        case XX_FILE_TYPE_APKS:
+        case XX_FILE_TYPE_IPA: return 1;
+        default: return 0;
+    }
+}
+
+static int scan_nfd(const char *path, int type_id, xx_scan_options *options, xx_scan_result *result, xx_pd_struct *progress)
+{
+    xx_scan_engine engine = {0};
+    nfd_engine_config config;
+    xx_scan_result *owned;
+    int ok;
+    if (type_id) options->file_type = die_engine_native_from_xft((XFileType)type_id);
+    else options->file_type = XX_FILE_TYPE_UNKNOWN;
+    /* The common NFD engine implements recursion through the same resource
+     * and overlay child scans as DiE, but rejects the legacy recursive flag. */
+    if (options->recursive_scan) options->overlay_scan = options->resources_scan = true;
+    options->recursive_scan = false;
+    options->engine_options = NULL;
+    options->profiling = false;
+    nfd_engine_config_init(&config);
+    if (!nfd_engine_init(&engine, &config, progress)) return 0;
+    owned = xx_scan_file(&engine, path, options, progress);
+    ok = owned != NULL;
+    if (owned) {
+        *result = *owned;
+        xx_rt_free(owned);
+        result->compatibility_file_type = die_engine_xft_from_native(result->file_type);
+    }
+    xx_scan_engine_cleanup(&engine);
+    return ok;
+}
+#endif
+
 static int scan_configured(const char *path, int type_id, xx_scan_options *options, xx_scan_result *result, xx_pd_struct *progress, scan_timings *timings)
 {
     die_engine_options measurements = {collect_timing, timings};
     int ok;
     xx_scan_options effective = *options;
     long long started = xx_rt_clock_ms();
+#ifdef CDIE_HAVE_NFD_ENGINE
+    int use_nfd = !xx_rt_strcmp(g_scan_preferences.engine, "nfd");
+    if (!xx_rt_strcmp(g_scan_preferences.engine, "auto")) {
+        xx_file_type_t native_type = die_engine_native_from_xft((XFileType)type_id);
+        if (!type_id && !automatic_native_type(path, options, progress, &native_type)) return 0;
+        use_nfd = automatic_uses_nfd(native_type);
+    }
+    if (use_nfd) return scan_nfd(path, type_id, &effective, result, progress);
+#endif
     /* The legacy engine strips recursive_scan and its low-level callbacks
      * reject it. Expose the supported native equivalent explicitly in Options:
      * recursive requests both resource and overlay child scans. */
@@ -1014,7 +1098,8 @@ static int scan_results_impl(const char *pUtf8Path, int nTypeId, gui_backend_res
     if (pInfo) {
         pInfo->timings = timings.rows;
         pInfo->timing_count = timings.count;
-        pInfo->profiling = options.profiling;
+        pInfo->engine_id = result.engine_id;
+        pInfo->profiling = options.profiling && result.engine_id == XX_SCAN_ENGINE_DIE;
     } else gui_backend_free_timings(timings.rows, timings.count);
     if (ppResultText) *ppResultText = pText;
     if (ppTypeName) *ppTypeName = pTypeName;
@@ -1291,6 +1376,7 @@ int gui_backend_scan_detections(const char *path, unsigned int flags, unsigned i
     options.aggressive_scan = (flags & 8u) != 0;
     options.hide_unknown = (flags & 16u) != 0;
     options.use_custom_database = (databases & GUI_SCAN_DATABASE_CUSTOM) != 0;
+    xx_rt_memset(&result, 0, sizeof(result));
     if (!scan_configured(path, XFT_UNKNOWN, &options, &result, NULL, NULL)) {
         xx_scan_result_free(&result);
         return 0;

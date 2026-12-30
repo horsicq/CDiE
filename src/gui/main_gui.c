@@ -68,6 +68,8 @@
 #include "gui_settings.h"
 #include "gui_frontend_preferences.h"
 #include <xxfclib/rt/xx_rt.h>
+#include <xxfclib/fs/xx_fs.h>
+#include <xxfclib/io/xx_io.h>
 #include "gui_disasm.h"
 #include "gui_memory_map.h"
 #include "gui_imports.h"
@@ -137,6 +139,7 @@ static int g_bFlagAggr, g_bFlagHideUnknown, g_bFlagFormat;
 static int g_bDbCustom = 1;
 static void smoke_trace(const char *text);
 static void smoke_last_message(char *text, size_t size);
+static int smoke_engine_choices(HWND combo);
 static void hook_settings_changed(void *user);
 
 static HWND native(xxwidgets_widget *widget)
@@ -576,7 +579,9 @@ enum {
     SETTINGS_SMOKE_INSPECT,
     SETTINGS_SMOKE_WRITE,
     SETTINGS_SMOKE_CANCEL,
-    SETTINGS_SMOKE_DEFAULT
+    SETTINGS_SMOKE_DEFAULT,
+    SETTINGS_SMOKE_SIGNATURES_WRITE,
+    SETTINGS_SMOKE_SIGNATURES_SEARCH
 };
 static int g_settingsSmoke;
 
@@ -1229,8 +1234,11 @@ static int create_controls(void)
     int i;
     /* Update database is in the right column above Shortcuts (Q2), disabled
      * without an updater; the tag filters stay in the scan bar (Q3). */
-    if (xxwidgets_die_main_panel_create(g_window, XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_SHOW_DEMANGLE |
-                                        XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS, &g_main) != XXWIDGETS_OK) return 0;
+    unsigned int flags = XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_SHOW_DEMANGLE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS;
+#ifdef CDIE_HAVE_NFD_ENGINE
+    flags |= XXWIDGETS_DIE_MAIN_PANEL_NFD_ENGINE;
+#endif
+    if (xxwidgets_die_main_panel_create(g_window, flags, &g_main) != XXWIDGETS_OK) return 0;
     bar = xxwidgets_die_main_panel_file_name_bar(g_main);
     g_header = xxwidgets_die_main_panel_file_header(g_main);
     g_panel = xxwidgets_die_main_panel_scan_panel(g_main);
@@ -1422,7 +1430,10 @@ enum {
     SMOKE_SCAN_PAGE,
     SMOKE_UPDATE_QUESTION,
     SMOKE_MAIN_LAYOUT,
-    SMOKE_SHORTCUTS
+    SMOKE_SHORTCUTS,
+    SMOKE_SEARCH_SIGNATURES_CHOICE,
+    SMOKE_SEARCH_SIGNATURES_RUN,
+    SMOKE_SIGNATURE_PATH_WRITE
 };
 static const WCHAR *g_smokeAnswer; /* SMOKE_UPDATE_QUESTION: the button to press */
 static const WCHAR *g_smokePage;
@@ -1717,6 +1728,7 @@ typedef struct smoke_picker {
     const WCHAR *page, *button, *instruction, *title;
 } smoke_picker;
 static const smoke_picker g_smokePickers[] = {{L"Scan", L"Browse...", L"Select the database folder", NULL},
+                                              {L"Signatures", L"Browse...", L"Select the search-signatures folder", NULL},
                                               {L"Info", L"Browse...", L"Select the info database folder", NULL},
                                               {L"Appearance", L"Choose translation...", NULL, L"Choose translation"},
                                               {L"Fonts", L"Choose", NULL, NULL},
@@ -1854,6 +1866,24 @@ static int smoke_table_contains(HWND window, const WCHAR *text)
     smoke_cell cell = {text, 0};
     EnumChildWindows(window, smoke_find_cell, (LPARAM)&cell);
     return cell.found;
+}
+
+/* Choice dialogs use a flat native tree. Find an item by its complete label. */
+static HTREEITEM smoke_tree_item(HWND tree, const WCHAR *text)
+{
+    HTREEITEM handle;
+    if (!tree) return NULL;
+    for (handle = TreeView_GetRoot(tree); handle; handle = TreeView_GetNextSibling(tree, handle)) {
+        WCHAR shown[MAX_PATH] = L"";
+        TVITEMW item;
+        ZeroMemory(&item, sizeof(item));
+        item.mask = TVIF_TEXT;
+        item.hItem = handle;
+        item.pszText = shown;
+        item.cchTextMax = MAX_PATH;
+        if (TreeView_GetItem(tree, &item) && !lstrcmpW(shown, text)) return handle;
+    }
+    return NULL;
 }
 
 static BOOL CALLBACK smoke_extractor_rows(HWND child, LPARAM data)
@@ -2495,6 +2525,20 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
         if (g_smokePhase != 2) return FALSE;
         smoke_click(window, L"Cancel");
     } else if (g_smokeAction == SMOKE_SCAN_PAGE) {
+        HWND engines = smoke_child(window, L"COMBOBOX", NULL, 1);
+        if (!smoke_engine_choices(engines)) smoke_fail_at(__LINE__, window, engines);
+        if (g_settingsSmoke == SETTINGS_SMOKE_INSPECT) {
+            gui_options_values values;
+            gui_backend_scan_preferences scan;
+            const char *expected = gui_settings_unavailable_engine() ? "auto" : "nfd";
+            int selected = (int)SendMessageW(engines, CB_GETCURSEL, 0, 0);
+            gui_preferences_get(&values);
+            if (!gui_backend_get_scan_preferences(&scan) || strcmp(scan.engine, expected) || strcmp(values.scan.engine, expected) ||
+                selected != (gui_settings_unavailable_engine() ? 0 : (int)gui_backend_engine_count() - 1))
+                smoke_fail_at(__LINE__, window, engines);
+            smoke_click(window, L"Cancel");
+            goto finished;
+        }
         /* Main and custom databases only: 17 checkboxes with Custom database
          * among them, the two folder rows, and no caption naming an extra one. */
         smoke_scan_page page = {0, 0};
@@ -2509,7 +2553,15 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
         smoke_click(window, L"Cancel");
     } else if (g_smokeAction == SMOKE_SCAN_CANCEL || g_smokeAction == SMOKE_SCAN_OK) {
         static const WCHAR *const toggles[] = {L"All file types", L"Scan overlays", L"Scan resources", L"Scan archive members", L"Deep scan"};
+        HWND engines = smoke_child(window, L"COMBOBOX", NULL, 1);
         size_t i;
+        if (!smoke_engine_choices(engines)) smoke_fail_at(__LINE__, window, engines);
+#ifdef CDIE_HAVE_NFD_ENGINE
+        if (g_settingsSmoke == SETTINGS_SMOKE_WRITE && g_smokeAction == SMOKE_SCAN_OK) {
+            if (SendMessageW(engines, CB_SETCURSEL, 2, 0) != 2) smoke_fail_at(__LINE__, window, engines);
+            SendMessageW(window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(engines), CBN_SELCHANGE), (LPARAM)engines);
+        }
+#endif
         for (i = 0; i < sizeof(toggles) / sizeof(toggles[0]); ++i) smoke_click(window, toggles[i]);
         smoke_click(window, g_smokeAction == SMOKE_SCAN_OK ? L"OK" : L"Cancel");
     } else if (g_smokeAction == SMOKE_FONTS_CANCEL || g_smokeAction == SMOKE_FONTS_OK) {
@@ -2634,6 +2686,36 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
         /* Done when the one fixture is counted and Scan is offered again. */
         if (!scan || !IsWindowEnabled(scan) || !smoke_label(window, L"Finished") || !smoke_label(window, L"Files: 1 ")) return FALSE;
         smoke_close(window);
+    } else if (g_smokeAction == SMOKE_SEARCH_SIGNATURES_CHOICE) {
+        HWND tree = smoke_child(window, WC_TREEVIEWW, NULL, 1);
+        /* $data resolves to the staged databases, and x86_64 selects x86. */
+        if (!smoke_tree_item(tree, L"generic/crypto.db") || !smoke_tree_item(tree, L"x86/junks.db")) smoke_fail_at(__LINE__, window, tree);
+        smoke_click(window, L"Cancel");
+    } else if (g_smokeAction == SMOKE_SEARCH_SIGNATURES_RUN) {
+        HWND tree = smoke_child(window, WC_TREEVIEWW, NULL, 1);
+        if (!g_smokePhase) {
+            HTREEITEM selected = smoke_tree_item(tree, g_smokeExpect);
+            if (!selected || !TreeView_SelectItem(tree, selected) || !smoke_child(window, L"Button", L"OK", 1)) {
+                smoke_fail_at(__LINE__, window, tree);
+                PostMessageW(window, WM_CLOSE, 0, 0);
+                goto finished;
+            }
+            /* Accepting the chooser starts the search; its results are a second
+             * modal with the same title, so do not finish this step here. */
+            g_smokeNestedParent = window;
+            g_smokePhase = 1;
+            smoke_click(window, L"OK");
+            return FALSE;
+        }
+        if (window == g_smokeNestedParent) return FALSE;
+        if (!smoke_table_contains(window, L"Smoke") || !smoke_table_contains(window, L"00000000")) smoke_fail_at(__LINE__, window, NULL);
+        smoke_close(window);
+    } else if (g_smokeAction == SMOKE_SIGNATURE_PATH_WRITE) {
+        HWND edit = smoke_child(window, L"Edit", NULL, 1);
+        HWND browse = smoke_child(window, L"Button", L"Browse...", 1);
+        if (!edit || !browse || !IsWindowVisible(edit) || !IsWindowEnabled(edit) || !IsWindowEnabled(browse) || !SetWindowTextW(edit, g_smokeFolder))
+            smoke_fail_at(__LINE__, window, edit);
+        smoke_click(window, L"OK");
     } else if (g_smokeAction == SMOKE_RECENT || g_smokeAction == SMOKE_RECENT_CLEAR || g_smokeAction == SMOKE_RECENT_EMPTY) {
         HWND tree = smoke_child(window, WC_TREEVIEWW, NULL, 1);
         if (g_smokeAction == SMOKE_RECENT_EMPTY) {
@@ -3524,6 +3606,22 @@ static xxwidgets_die_action_id smoke_click_action(xxwidgets_widget *control, int
     return id;
 }
 
+static int smoke_engine_scan(int index, uint32_t expected)
+{
+    xxwidgets_widget *engine = xxwidgets_scan_panel_control(g_panel, XXWIDGETS_SCAN_PANEL_ENGINE);
+    int action;
+    g_pending = ACTION_NONE;
+    memset(&g_pendingDie, 0, sizeof(g_pendingDie));
+    SendMessageW(native(engine), CB_SETCURSEL, index, 0);
+    SendMessageW(native(g_window), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(native(engine)), CBN_SELCHANGE), (LPARAM)native(engine));
+    if (g_pending != ACTION_DIE || g_pendingDie.id != XXWIDGETS_DIE_ACTION_ENGINE || g_pendingDie.value != index) return 0;
+    action = g_pending;
+    g_pending = ACTION_NONE;
+    run_pending(action);
+    memset(&g_pendingDie, 0, sizeof(g_pendingDie));
+    return g_pending == ACTION_NONE && xxwidgets_scan_panel_count(g_panel) > 0 && gui_tree_last_engine_id() == expected;
+}
+
 /* The main window's own layout, as every dialog's is checked: inside the
  * window, nothing overlapping but frames, text fitting (text_sized). */
 static int smoke_main_layout(int text_sized)
@@ -3548,13 +3646,30 @@ static int smoke_live(xxwidgets_widget *widget)
     return smoke_shown(widget) && IsWindowEnabled(native(widget));
 }
 
+static int smoke_engine_choices(HWND combo)
+{
+    static const WCHAR *const expected[] = {L"Automatic", L"Detect It Easy (DiE)", L"Nauz File Detector (NFD)"};
+#ifdef CDIE_HAVE_NFD_ENGINE
+    const int count = 3;
+#else
+    const int count = 2;
+#endif
+    if (!combo || SendMessageW(combo, CB_GETCOUNT, 0, 0) != count) return 0;
+    for (int i = 0; i < count; ++i) {
+        WCHAR text[96];
+        if (SendMessageW(combo, CB_GETLBTEXT, i, (LPARAM)text) == CB_ERR || lstrcmpW(text, expected[i])) return 0;
+    }
+    return 1;
+}
+
 /* Every control of a view (DIE_LOOK.md 3b.5): present, visible and enabled
  * as the view and the file state say; the scan panel's own File type and
  * labels are gone. */
 static unsigned int smoke_view_controls(int advanced, int loaded)
 {
     xxwidgets_widget *always[] = {g_path, g_browse, g_results, g_advanced, g_shortcutsButton, g_options, g_aboutButton, g_exit};
-    xxwidgets_widget *with_file[] = {g_type,      g_flags,    g_databases, g_scan,     g_signaturesButton, g_directoryButton,
+    xxwidgets_widget *with_file[] = {xxwidgets_scan_panel_control(g_panel, XXWIDGETS_SCAN_PANEL_ENGINE),
+                                     g_type,      g_flags,    g_databases, g_scan,     g_signaturesButton, g_directoryButton,
                                      g_logButton, g_facts[0], g_facts[1],  g_facts[2], g_facts[3],         g_msec};
     xxwidgets_widget *hidden[] = {g_flagLabel,
                                   g_databaseLabel,
@@ -3566,7 +3681,12 @@ static unsigned int smoke_view_controls(int advanced, int loaded)
     xxwidgets_widget *entry = xxwidgets_value_field_control(xxwidgets_file_header_field(g_header, XXWIDGETS_FILE_HEADER_ENTRY_POINT), XXWIDGETS_VALUE_FIELD_VALUE);
     xxwidgets_widget *size = xxwidgets_value_field_control(xxwidgets_file_header_field(g_header, XXWIDGETS_FILE_HEADER_FILE_SIZE), XXWIDGETS_VALUE_FIELD_VALUE);
     int checked = 0;
+    xxwidgets_widget *yara = xxwidgets_button_grid_button(xxwidgets_die_main_panel_tools(g_main), XXWIDGETS_DIE_TOOL_YARA);
+    xxwidgets_widget *signatures = xxwidgets_button_grid_button(xxwidgets_die_main_panel_tools(g_main), XXWIDGETS_DIE_TOOL_SIGNATURES);
     size_t i;
+    if (!smoke_engine_choices(native(xxwidgets_scan_panel_control(g_panel, XXWIDGETS_SCAN_PANEL_ENGINE)))) return __LINE__;
+    if (!yara || smoke_shown(yara) != advanced || IsWindowEnabled(native(yara))) return __LINE__;
+    if (!signatures || smoke_shown(signatures) != advanced || !IsWindowEnabled(native(signatures)) != !loaded) return __LINE__;
     for (i = 0; i < sizeof(always) / sizeof(always[0]); ++i)
         if (!smoke_live(always[i])) return __LINE__ * 100 + (unsigned int)i;
     for (i = 0; i < sizeof(with_file) / sizeof(with_file[0]); ++i)
@@ -3853,6 +3973,23 @@ static int smoke_preferred_type(void)
     return selected == preferred && count == g_fileTypes.count;
 }
 
+static int smoke_upper_signatures(int action)
+{
+    xxwidgets_widget *button = xxwidgets_button_grid_button(xxwidgets_die_main_panel_tools(g_main), XXWIDGETS_DIE_TOOL_SIGNATURES);
+    int queued, passed;
+    if (!smoke_shown(button) || !IsWindowEnabled(native(button)) || !smoke_begin(L"Signatures", action)) return 0;
+    if (action == SMOKE_SEARCH_SIGNATURES_RUN) g_smokeExpect = L"generic/smoke.db";
+    g_pending = ACTION_NONE;
+    memset(&g_pendingDie, 0, sizeof(g_pendingDie));
+    smoke_press(button);
+    queued = g_pending;
+    passed = queued == ACTION_DIE && g_pendingDie.id == XXWIDGETS_DIE_ACTION_TOOL && g_pendingDie.value == XXWIDGETS_DIE_TOOL_SIGNATURES;
+    g_pending = ACTION_NONE;
+    if (passed) run_pending(queued);
+    memset(&g_pendingDie, 0, sizeof(g_pendingDie));
+    return smoke_finish() && passed && g_pending == ACTION_NONE;
+}
+
 static int run_smoke_steps(void)
 {
     xxwidgets_scan_result row = {"Compiler", "Microsoft Visual C/C++", "19.29", "Smoke test"};
@@ -3986,6 +4123,11 @@ static int run_smoke_steps(void)
             g_smokeInnerCount = 1;
             if (gui_tree_process(g_window) != NULL || !smoke_finish()) return smoke_failed(__LINE__);
         }
+        /* Advanced's upper Signatures button is the database browser, not the
+         * scan bar's script editor below. Cancel its real database chooser. */
+        if (smoke_click_action(g_advanced, 1) != XXWIDGETS_DIE_ACTION_NONE || !smoke_upper_signatures(SMOKE_SEARCH_SIGNATURES_CHOICE) ||
+            smoke_click_action(g_advanced, 1) != XXWIDGETS_DIE_ACTION_NONE)
+            return smoke_failed(__LINE__);
         {
             /* The Signatures button opens the editor on the first signature; an
              * edited signature asks before Open discards it. */
@@ -3993,6 +4135,13 @@ static int run_smoke_steps(void)
                 gui_tree_process(g_window) != NULL || !smoke_finish())
                 return smoke_failed(__LINE__);
         }
+#ifdef CDIE_HAVE_NFD_ENGINE
+        /* A real explicit NFD scan, then Automatic on PE must route back to DiE. */
+        smoke_trace("GUI smoke NFD self-scan");
+        if (!smoke_engine_scan(2, XX_SCAN_ENGINE_NFD)) return smoke_failed(__LINE__);
+        smoke_trace("GUI smoke Automatic self-scan");
+        if (!smoke_engine_scan(0, XX_SCAN_ENGINE_DIE)) return smoke_failed(__LINE__);
+#endif
         {
             char *utf8 = xx_str_unicode_to_utf8(executable);
             int passed = utf8 && smoke_info_mark(utf8);
@@ -4717,7 +4866,7 @@ static int run_update_smoke(void)
 
 static int settings_smoke_requested(void)
 {
-    static const WCHAR *const phases[] = {L"inspect", L"write", L"cancel", L"default"};
+    static const WCHAR *const phases[] = {L"inspect", L"write", L"cancel", L"default", L"signatures-write", L"signatures-search"};
     int argc = 0, requested = SETTINGS_SMOKE_NONE;
     WCHAR **args = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!args) return -1;
@@ -4751,6 +4900,14 @@ static int settings_smoke_portable(void)
     return valid;
 }
 
+static char *settings_signature_folder(void)
+{
+    char *directory = cdie_app_dir();
+    char *folder = directory ? xx_fs_path_join(directory, "smoke-signatures") : NULL;
+    xx_rt_free(directory);
+    return folder;
+}
+
 static int run_settings_smoke(void)
 {
     gui_options_values values;
@@ -4758,6 +4915,11 @@ static int run_settings_smoke(void)
     char *directory, *path;
     size_t capacity;
     int saved;
+    const char *unavailable = gui_settings_unavailable_engine();
+    if (unavailable && !strstr(g_lastMessage, unavailable)) return smoke_failed(__LINE__);
+    if (g_settingsSmoke == SETTINGS_SMOKE_INSPECT) {
+        if (!smoke_begin_page(L"Scan", SMOKE_SCAN_PAGE, 0) || do_settings(GUI_OPTIONS_SCAN) != 0 || !smoke_finish()) return smoke_failed(__LINE__);
+    }
     if (xx_settings_get_format(g_settings) != XX_SETTINGS_FORMAT_INI) return smoke_failed(__LINE__);
     xxwidgets_widget_set_visible(g_window, 1);
     if (g_settingsSmoke == SETTINGS_SMOKE_WRITE || g_settingsSmoke == SETTINGS_SMOKE_CANCEL) {
@@ -4773,6 +4935,40 @@ static int run_settings_smoke(void)
             return smoke_failed(__LINE__);
     } else if (g_settingsSmoke == SETTINGS_SMOKE_DEFAULT) {
         if (!smoke_begin_page(L"Features", SMOKE_FEATURES_DEFAULT, 0) || do_settings(GUI_OPTIONS_OPTIMIZATION) != 1 || !smoke_finish()) return smoke_failed(__LINE__);
+    } else if (g_settingsSmoke == SETTINGS_SMOKE_SIGNATURES_WRITE) {
+        static const char sample[] = "Smoke;LE;4D5A\r\n";
+        char *folder = settings_signature_folder();
+        char *database = folder ? xx_fs_path_join(folder, "generic/smoke.db") : NULL;
+        WCHAR *wide = folder ? xx_str_utf8_to_unicode(folder) : NULL;
+        xx_io_device *file = NULL;
+        int passed = folder && database && wide && lstrlenW(wide) < MAX_PATH && xx_io_create_dirs_a(database, false);
+        if (passed) {
+            lstrcpyW(g_smokeFolder, wide);
+            file = xx_io_file_open(database, "wb");
+            passed = file && xx_io_write(file, sample, sizeof(sample) - 1) == sizeof(sample) - 1;
+        }
+        if (file) xx_io_close(file);
+        if (passed)
+            passed = smoke_begin_page(L"Signatures", SMOKE_SIGNATURE_PATH_WRITE, 1) && do_settings(GUI_OPTIONS_SIGNATURES) == 1 && smoke_finish() &&
+                     current_options(&values) == XXWIDGETS_OK && !strcmp(values.signatures.path, folder);
+        xx_str_free(database);
+        xx_str_free(folder);
+        if (wide) xx_str_wfree(wide);
+        if (!passed) return smoke_failed(__LINE__);
+    } else if (g_settingsSmoke == SETTINGS_SMOKE_SIGNATURES_SEARCH) {
+        WCHAR executable[32768];
+        DWORD length = GetModuleFileNameW(NULL, executable, (DWORD)(sizeof(executable) / sizeof(executable[0])));
+        char *folder = settings_signature_folder();
+        int passed = folder && length && length < sizeof(executable) / sizeof(executable[0]) && current_options(&values) == XXWIDGETS_OK &&
+                     !strcmp(values.signatures.path, folder) && SetWindowTextW(native(g_path), executable);
+        xx_str_free(folder);
+        if (!passed) return smoke_failed(__LINE__);
+        /* This is a new process: the saved path above came from die.ini. Scan
+         * its own PE and use the upper button, chooser and result table. */
+        do_scan();
+        passed = IsWindowEnabled(native(g_type)) && smoke_click_action(g_advanced, 1) == XXWIDGETS_DIE_ACTION_NONE &&
+                 smoke_upper_signatures(SMOKE_SEARCH_SIGNATURES_RUN) && smoke_click_action(g_advanced, 1) == XXWIDGETS_DIE_ACTION_NONE;
+        if (!passed) return smoke_failed(__LINE__);
     }
     if (current_options(&values) != XXWIDGETS_OK) return smoke_failed(__LINE__);
     directory = cdie_app_dir();
@@ -4869,6 +5065,7 @@ int gui_run(void)
     WCHAR *base;
     const char *startup_error = NULL;
     char *utf8_title;
+    char engine_warning[192];
 
     if (mode == STARTUP_VERSION) {
         print_version();
@@ -4947,6 +5144,12 @@ int gui_run(void)
         } else startup_error = CDIE_TR("Main signature database not found. Use Options > Scan to select the database folder.");
         if (!databases) startup_error = CDIE_TR("The saved signature folders cannot be loaded; the default ones are active.");
         else if (!stored) startup_error = CDIE_TR("Saved options cannot be read; the defaults are used.");
+        else if (gui_settings_unavailable_engine()) {
+            cdie_translation_snprintf(engine_warning, sizeof(engine_warning),
+                                      CDIE_N_("The imported scan engine \"%s\" is not available in this version; Automatic will be used."),
+                                      gui_settings_unavailable_engine());
+            startup_error = engine_warning;
+        }
         if (status == XXWIDGETS_OK) status = apply_options(&values);
         if (status != XXWIDGETS_OK) report_ui_error("Apply saved options", status);
         /* Explicit bindings take priority over new defaults. */
@@ -4980,6 +5183,7 @@ int gui_run(void)
         goto finish;
     }
     if (g_settingsSmoke) {
+        if (startup_error) show_error(startup_error);
         result = run_settings_smoke();
         goto finish;
     }

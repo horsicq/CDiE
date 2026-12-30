@@ -299,9 +299,11 @@ static xxwidgets_status create(xxwidgets_widget *dialog, xxwidgets_rect bounds, 
             break;
         case GUI_OPTIONS_SIGNATURES:
             TEXT(CDIE_N_("Search signatures"), signatures.path);
-            if (s == XXWIDGETS_OK) s = xxwidgets_widget_set_enabled(p->fields[p->field_count - 1].control, 0);
+            if (s == XXWIDGETS_OK) s = control(p, XXWIDGETS_BUTTON, CDIE_N_("Browse..."), 23, p->row, 16, 1, &p->browse);
+            p->row += 2;
+            if (s == XXWIDGETS_OK && !c->host->browse) s = xxwidgets_widget_set_enabled(p->browse, 0);
             if (s == XXWIDGETS_OK)
-                s = control(p, XXWIDGETS_LABEL, CDIE_N_("The Qt search-signatures browser is unavailable in this native build."), 0, p->row, bounds.width, 1, NULL);
+                s = control(p, XXWIDGETS_LABEL, CDIE_N_("The upper Signatures tool searches these databases."), 0, p->row, bounds.width, 1, &p->message);
             break;
         case GUI_OPTIONS_ONLINE:
             TEXT(CDIE_N_("VirusTotal API key"), online.virustotal_api_key);
@@ -449,7 +451,7 @@ static xxwidgets_status process(void *state)
             char *bundled = !initial[0] ? cdie_translations_dir() : NULL;
             s = xxwidgets_file_dialog(p->dialog, XXWIDGETS_FILE_DIALOG_OPEN, CDIE_TR("Choose translation"), bundled ? bundled : initial, &path, &accepted);
             xx_rt_free(bundled);
-        } else s = gui_options_browse_for(c->host, GUI_OPTIONS_INFO, p->dialog, initial, &path, &accepted);
+        } else s = gui_options_browse_for(c->host, c->id, p->dialog, initial, &path, &accepted);
         if (s == XXWIDGETS_OK && accepted && path)
             s = c->id == GUI_OPTIONS_APPEARANCE ? strlen(path) < sizeof(p->language_file) ? show_language(p, p->language, path) : XXWIDGETS_INVALID_ARGUMENT
                                                 : xxwidgets_widget_set_text(f->control, path);
