@@ -16,10 +16,8 @@
 #include "gui_shortcuts.h"
 
 /* The File type combo (DIE_LOOK.md 2.6): the file's concrete types, without
- * "Automatic", sorted by type id, with the most specific one (the type a
- * type-0 scan prefers) selected. While the user has not picked another
- * entry the scan still passes type id 0, so results stay those of the
- * "Automatic" scan; picking the preferred entry again returns to type 0. */
+ * "Automatic", sorted by type id, with the most specific one selected.
+ * The scan uses the displayed type, including the default selection. */
 #define GUI_MAIN_FILE_TYPES_MAX 64
 typedef struct gui_main_file_types {
     size_t count;
@@ -37,8 +35,7 @@ int gui_main_file_types_load(gui_main_file_types *types, const char *path, int k
 void gui_main_file_types_clear(gui_main_file_types *types);
 /* The user picked record index; 0 when index is out of range. */
 int gui_main_file_types_choose(gui_main_file_types *types, size_t index);
-/* The type id to scan with: 0 unless the user picked a type other than the
- * preferred one. */
+/* The selected type id, or 0 if there is no valid selection. */
 int gui_main_file_types_scan_id(const gui_main_file_types *types);
 /* Combo records (UINT64 values = type ids) for xxwidgets_file_header_set_file_types
  * or xxwidgets_combobox_set_records; release with gui_main_file_types_free_records. */

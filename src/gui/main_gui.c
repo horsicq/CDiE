@@ -289,8 +289,7 @@ static char *read_path(const char *operation)
     return path;
 }
 
-/* The type id the next scan passes: 0 while the File type combo shows the
- * preferred type (DIE_LOOK.md 2.6). */
+/* The next scan uses the selected type, including the preferred entry. */
 static xxwidgets_status selected_file_type(int *type_id)
 {
     *type_id = gui_main_file_types_scan_id(&g_fileTypes);
@@ -2442,6 +2441,11 @@ static BOOL CALLBACK smoke_windows(HWND window, LPARAM data)
                 item.type = HDFT_ISSTRING;
                 item.pvFilter = &filter;
                 if (!SendMessageW(header, HDM_SETITEMW, 1, (LPARAM)&item)) smoke_fail_at(__LINE__, window, header);
+                WCHAR actual[32] = L"";
+                filter.pszText = actual;
+                filter.cchTextMax = 32;
+                if (!SendMessageW(header, HDM_GETITEMW, 1, (LPARAM)&item) || !actual[0] || lstrcmpW(actual, g_smokeExtractorOffset))
+                    smoke_fail_at(__LINE__, window, header);
                 ZeroMemory(&change, sizeof(change));
                 change.hdr.hwndFrom = header;
                 change.hdr.code = HDN_FILTERCHANGE;
@@ -3837,6 +3841,18 @@ static int run_gzip_smoke(void)
     return 0;
 }
 
+static int smoke_preferred_type(void)
+{
+    int selected;
+    char trace[128];
+    if (g_fileTypes.preferred >= g_fileTypes.count || selected_file_type(&selected) != XXWIDGETS_OK) return 0;
+    int preferred = g_fileTypes.ids[g_fileTypes.preferred];
+    size_t count = xxwidgets_combobox_count(g_type);
+    wsprintfA(trace, "GUI smoke selected type %d, preferred %d, entries %u", selected, preferred, (unsigned)count);
+    smoke_trace(trace);
+    return selected == preferred && count == g_fileTypes.count;
+}
+
 static int run_smoke_steps(void)
 {
     xxwidgets_scan_result row = {"Compiler", "Microsoft Visual C/C++", "19.29", "Smoke test"};
@@ -3904,7 +3920,7 @@ static int run_smoke_steps(void)
         do_scan();
         smoke_trace("GUI smoke first self-scan complete");
         if (xxwidgets_scan_panel_get_report(g_panel, NULL, 0, &report_length) != XXWIDGETS_OK || report_length <= 1 || !xxwidgets_scan_panel_count(g_panel) ||
-            TreeView_GetCount(native(g_results)) < 2 || selected_file_type(&type_id) != XXWIDGETS_OK || type_id != 0 || xxwidgets_combobox_count(g_type) < 3 ||
+            TreeView_GetCount(native(g_results)) < 2 || !smoke_preferred_type() || xxwidgets_combobox_count(g_type) < 3 ||
             !IsWindowEnabled(native(g_type)))
             return smoke_failed(__LINE__);
         for (i = 0; i < xxwidgets_combobox_count(g_type); ++i) {
@@ -3936,7 +3952,7 @@ static int run_smoke_steps(void)
         if (g_pending != ACTION_NONE || selected_file_type(&type_id) != XXWIDGETS_OK || type_id != binary_type || !strstr(status_text, "Scan complete (Binary)"))
             return smoke_failed(__LINE__);
         if (!smoke_rejected_replacement(binary_type, executable)) return smoke_failed(__LINE__);
-        /* The preferred (most specific) type again: back to the type-0 scan. */
+        /* Switch back to the preferred (most specific) type. */
         SendMessageW(native(g_type), CB_SETCURSEL, g_fileTypes.preferred, 0);
         SendMessageW(native(g_window), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(native(g_type)), CBN_SELCHANGE), (LPARAM)native(g_type));
         if (g_pending != ACTION_DIE || g_pendingDie.id != XXWIDGETS_DIE_ACTION_FILE_TYPE) return smoke_failed(__LINE__);
@@ -3947,7 +3963,7 @@ static int run_smoke_steps(void)
             run_pending(action);
         }
         smoke_trace("GUI smoke final self-scan complete");
-        if (g_pending != ACTION_NONE || selected_file_type(&type_id) != XXWIDGETS_OK || type_id != 0 || !xxwidgets_scan_panel_count(g_panel))
+        if (g_pending != ACTION_NONE || !smoke_preferred_type() || !xxwidgets_scan_panel_count(g_panel))
             return smoke_failed(__LINE__);
         {
             /* DIE's S and ? columns: detection rows carry them; S opens the script. */
