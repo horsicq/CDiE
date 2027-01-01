@@ -1598,27 +1598,6 @@ static int smoke_frame(HWND control)
     return !lstrcmpiW(class_name, WC_TABCONTROLW) || (!lstrcmpiW(class_name, L"Button") && (GetWindowLongPtrW(control, GWL_STYLE) & BS_TYPEMASK) == BS_GROUPBOX);
 }
 
-/* A native drop-down list is as tall as its font needs, a few pixels more
- * than the text row xxwidgets gives it, and so reaches into the next row's
- * top edge. That much is reported once (a backend layout issue), not failed. */
-static int g_smokeComboOverflow;
-
-static int smoke_combo_overflow(HWND first, const RECT *a, HWND second, const RECT *b, const RECT *overlap)
-{
-    WCHAR class_name[16];
-    const RECT *combo = NULL;
-    if (GetClassNameW(first, class_name, 16) && !lstrcmpiW(class_name, L"ComboBox")) combo = a;
-    else if (GetClassNameW(second, class_name, 16) && !lstrcmpiW(class_name, L"ComboBox")) combo = b;
-    if (!combo || overlap->bottom != combo->bottom || overlap->top <= combo->top || overlap->bottom - overlap->top > 6) return 0;
-    if (overlap->bottom - overlap->top > g_smokeComboOverflow) {
-        char text[128];
-        g_smokeComboOverflow = overlap->bottom - overlap->top;
-        wsprintfA(text, "GUI smoke: known layout issue: a drop-down list overlaps the row below it by %d px", g_smokeComboOverflow);
-        smoke_trace(text);
-    }
-    return 1;
-}
-
 typedef struct smoke_layout {
     HWND dialog, children[256];
     size_t count;
@@ -1652,11 +1631,9 @@ static int smoke_check_dialog(HWND dialog, int native_dialog, int retry)
         client.right <= 0 || client.bottom <= 0)
         return smoke_fail_at(__LINE__, dialog, NULL);
     if (!GetMonitorInfoW(MonitorFromWindow(dialog, MONITOR_DEFAULTTONEAREST), &monitor)) return smoke_fail_at(__LINE__, dialog, NULL);
-    /* A work area smaller than the dialog's layout (Options needs about 742 px
-     * at 96 DPI; a 1366x768 screen has less): the backend holds a resizable
-     * window to the work area and its content cannot fit. That says nothing
-     * about the dialog, so it is reported and its layout is not checked. */
-    small_screen = bounds.right - bounds.left >= monitor.rcWork.right - monitor.rcWork.left || bounds.bottom - bounds.top >= monitor.rcWork.bottom - monitor.rcWork.top;
+    /* Skip only frames larger than the monitor's work area. For a window
+     * clamped to its exact width or height, check the position and children. */
+    small_screen = bounds.right - bounds.left > monitor.rcWork.right - monitor.rcWork.left || bounds.bottom - bounds.top > monitor.rcWork.bottom - monitor.rcWork.top;
     if (small_screen) {
         char text[256];
         WCHAR title[64] = L"";
@@ -1681,6 +1658,12 @@ static int smoke_check_dialog(HWND dialog, int native_dialog, int retry)
         return smoke_fail_at(__LINE__, dialog, focus);
     }
     if (native_dialog || small_screen) return 1;
+    if (g_smokeAction == SMOKE_MAIN_LAYOUT) {
+        char text[160];
+        wsprintfA(text, "GUI smoke: checking main layout %ldx%ld, client %ldx%ld", bounds.right - bounds.left, bounds.bottom - bounds.top, client.right,
+                  client.bottom);
+        smoke_trace(text);
+    }
     EnumChildWindows(dialog, smoke_layout_child, (LPARAM)&layout);
     for (i = 0; i < layout.count; ++i) {
         GetWindowRect(layout.children[i], &a);
@@ -1704,7 +1687,7 @@ static int smoke_check_dialog(HWND dialog, int native_dialog, int retry)
             if (smoke_frame(layout.children[j])) continue;
             GetWindowRect(layout.children[j], &b);
             MapWindowPoints(NULL, dialog, (POINT *)&b, 2);
-            if (IntersectRect(&overlap, &a, &b) && !smoke_combo_overflow(layout.children[i], &a, layout.children[j], &b, &overlap)) {
+            if (IntersectRect(&overlap, &a, &b)) {
                 char text[200];
                 wsprintfA(text, "controls (%ld,%ld)-(%ld,%ld) and (%ld,%ld)-(%ld,%ld) overlap\r\n", a.left, a.top, a.right, a.bottom, b.left, b.top, b.right, b.bottom);
                 smoke_write(text);

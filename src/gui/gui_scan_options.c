@@ -342,6 +342,9 @@ static xxwidgets_status scan_create_common(xxwidgets_widget *dialog, xxwidgets_r
     scan_page *page = xx_rt_calloc(1, sizeof(*page));
     xxwidgets_status status = XXWIDGETS_OK;
     int half = (b.width - 2) / 2;
+    /* The native combo box can be taller than a text row. Reserve two
+     * rows immediately below the two-column checklist. */
+    const int engine_y = b.y + (CHECK_COUNT + 1) / 2;
     if (!page) return XXWIDGETS_OUT_OF_MEMORY;
     page->owner = dialog;
     page->values = values;
@@ -353,8 +356,8 @@ static xxwidgets_status scan_create_common(xxwidgets_widget *dialog, xxwidgets_r
     }
     for (int i = 0; status == XXWIDGETS_OK && i < CHECK_COUNT; ++i)
         status = control(page, XXWIDGETS_CHECKBOX, labels[i], (xxwidgets_rect){b.x + (i & 1) * (half + 2), b.y + i / 2, half, 1}, &page->checks[i]);
-    if (status == XXWIDGETS_OK) status = control(page, XXWIDGETS_LABEL, CDIE_N_("Scan engine"), (xxwidgets_rect){b.x, b.y + 10, 14, 1}, NULL);
-    if (status == XXWIDGETS_OK) status = control(page, XXWIDGETS_COMBOBOX, "", (xxwidgets_rect){b.x + 14, b.y + 10, 28, 1}, &page->engine);
+    if (status == XXWIDGETS_OK) status = control(page, XXWIDGETS_LABEL, CDIE_N_("Scan engine"), (xxwidgets_rect){b.x, engine_y, 14, 1}, NULL);
+    if (status == XXWIDGETS_OK) status = control(page, XXWIDGETS_COMBOBOX, "", (xxwidgets_rect){b.x + 14, engine_y, 28, 2}, &page->engine);
     if (status == XXWIDGETS_OK) {
         size_t count = gui_backend_engine_count(), i;
         xx_meta_string *records = xx_rt_calloc(count, sizeof(*records));
@@ -379,9 +382,9 @@ static xxwidgets_status scan_create_common(xxwidgets_widget *dialog, xxwidgets_r
         xx_rt_free(records);
         xx_rt_free(names);
     }
-    if (status == XXWIDGETS_OK) status = control(page, XXWIDGETS_BUTTON, CDIE_N_("Colors..."), (xxwidgets_rect){b.x + b.width - 18, b.y + 10, 18, 1}, &page->colors);
+    if (status == XXWIDGETS_OK) status = control(page, XXWIDGETS_BUTTON, CDIE_N_("Colors..."), (xxwidgets_rect){b.x + b.width - 18, engine_y, 18, 1}, &page->colors);
     if (status == XXWIDGETS_OK)
-        status = control(page, XXWIDGETS_LABEL, CDIE_N_("Recursive: resource/overlay children."), (xxwidgets_rect){b.x, b.y + 11, b.width, 1}, NULL);
+        status = control(page, XXWIDGETS_LABEL, CDIE_N_("Recursive: resource/overlay children."), (xxwidgets_rect){b.x, engine_y + 2, b.width, 1}, NULL);
     if (page->databases) {
         for (int i = 0; status == XXWIDGETS_OK && i < PATH_COUNT; ++i) {
             status = control(page, XXWIDGETS_LABEL, path_labels[i], (xxwidgets_rect){b.x, b.y + 12 + i * 2, b.width, 1}, NULL);
